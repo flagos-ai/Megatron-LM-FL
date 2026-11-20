@@ -1179,6 +1179,7 @@ class Attention(MegatronModule, ABC):
                     tp_rank=tp_rank,
                     tp_size=tp_size,
                 )
+                print("flash sparse attention, setting fsa window sizes...")
             local_window_sizes = self._fsa_cached_window_sizes
 
             # Context parallel routing
