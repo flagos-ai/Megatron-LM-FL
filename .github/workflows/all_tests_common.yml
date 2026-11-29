@@ -167,7 +167,7 @@ jobs:
           setup_script=$(yq -r '.setup_script // ""' "$config_file")
           unit_nproc=$(yq -r '.test_matrix.unit.nproc_per_node // ""' "$config_file")
           unit_groups=[]
-          if [ "$RUN_UNIT_TESTS" = "true" && "$unit_nproc" != "" ]; then
+          if [ "$RUN_UNIT_TESTS" = "true" ] && [ -n "$unit_nproc" ]; then
             unit_groups=$(python3 .github/scripts/ci/resolve_unit_groups.py \
               --platform-config "$config_file" --project .flagcicd/project.yaml)
           fi

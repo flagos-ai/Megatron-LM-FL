@@ -25,6 +25,47 @@ import run_unit_groups as runner
 
 
 class RoutingIntegrityTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "Bash is required to run the workflow condition")
+    def test_workflow_resolves_groups_only_when_unit_execution_is_enabled(self) -> None:
+        workflow = yaml.safe_load((ROOT / ".github/workflows/all_tests_common.yml").read_text())
+        step = next(
+            step
+            for step in workflow["jobs"]["checkout_and_config"]["steps"]
+            if step.get("id") == "config"
+        )
+        script = step["run"].split("unit_groups=[]", 1)[1].split("unit_extra=", 1)[0]
+        resolved = '[{"name":"core","path":"tests/unit_tests/test_parallel_state.py"}]'
+        for enabled, nproc, expected in (
+            ("true", "8", resolved),
+            ("false", "8", "[]"),
+            ("true", "", "[]"),
+        ):
+            with self.subTest(enabled=enabled, nproc=nproc):
+                run = subprocess.run(
+                    [
+                        shutil.which("bash"),
+                        "-c",
+                        "set -euo pipefail\n"
+                        "python3() { printf '%s\\n' \"$RESOLVED\"; }\n"
+                        "unit_groups=[]\n"
+                        + script
+                        + "printf '%s\\n' \"$unit_groups\"\n",
+                    ],
+                    env={
+                        **os.environ,
+                        "RUN_UNIT_TESTS": enabled,
+                        "unit_nproc": nproc,
+                        "config_file": ".github/configs/cuda.yml",
+                        "RESOLVED": resolved,
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stderr, "")
+                self.assertEqual(run.stdout.strip(), expected)
+
     def test_mixed_changes_preserve_every_blocker_and_hash(self) -> None:
         paths = [".github/workflows/ci.yml", "unknown_file.py", "megatron/core/inference/engine.py"]
         plans = [
