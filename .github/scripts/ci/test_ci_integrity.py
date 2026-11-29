@@ -47,9 +47,7 @@ class RoutingIntegrityTests(unittest.TestCase):
                         "-c",
                         "set -euo pipefail\n"
                         "python3() { printf '%s\\n' \"$RESOLVED\"; }\n"
-                        "unit_groups=[]\n"
-                        + script
-                        + "printf '%s\\n' \"$unit_groups\"\n",
+                        "unit_groups=[]\n" + script + "printf '%s\\n' \"$unit_groups\"\n",
                     ],
                     env={
                         **os.environ,
