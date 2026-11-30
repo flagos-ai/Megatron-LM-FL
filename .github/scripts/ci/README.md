@@ -109,8 +109,14 @@ every platform) are reported as `not_onboarded_groups`. A change that directly
 matches one reports an advisory coverage gap while the platform falls back to
 every group it can execute; a change that reaches one only through a shared
 fallback expands the same way and records the rest under `fallback_excluded`.
-Onboarding is a platform-file action: delete the group's ignore entries (and
-its source paths from the coverage omit list) in the same pull request.
+Onboarding is a three-step platform-file action, and the steps must stay in
+sync: delete the group's ignore entries on every platform that will run it,
+delete the group's source paths from `coverage.omit` in
+`.flagcicd/project.yaml` so the sources re-enter the reported coverage
+denominator, and run both validators. The current whole-directory
+`[not onboarded - transition: ...]` entries are a migration measure; the
+architecture evolution plan splits those groups into fine-grained subgroups
+before they come back.
 
 Blocking conditions:
 

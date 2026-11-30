@@ -261,8 +261,15 @@ test_matrix:
       - tests/unit_tests/optimizer/
 ```
 
-Onboarding is the reverse: delete the group's ignore entries on a platform and
-its tests start executing there in the same pull request.
+Onboarding is the reverse, and the steps must stay in sync:
+
+1. Delete the group's ignore entries in `.github/configs/<platform>.yml` for
+   every platform that will run it (the `[not onboarded - transition: ...]`
+   comment blocks list them).
+2. Delete the group's source paths from `coverage.omit` in
+   `.flagcicd/project.yaml`; otherwise the tests execute but the sources stay
+   out of the reported coverage denominator.
+3. Run both validators and the planner suite.
 
 A catalog group's `paths` and `test_targets` may each contain multiple
 repository-relative entries; directories are collected recursively. The contract
