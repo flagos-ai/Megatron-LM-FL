@@ -53,7 +53,9 @@ test_matrix:
       #   this entry on each platform that can run it, and remove
       #   megatron/core/inference/ from coverage.omit in
       #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator.
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
       - tests/unit_tests/inference/
 
       # [not onboarded - transition: rl] RL tests are not onboarded or validated in this CI runtime yet.
@@ -85,7 +87,9 @@ test_matrix:
       #   this entry on each platform that can run it, and remove
       #   megatron/core/ssm/ from coverage.omit in
       #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator.
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
       - tests/unit_tests/ssm/
 
       # [not onboarded - transition: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
@@ -97,7 +101,9 @@ test_matrix:
       #   this entry on each platform that can run it, and remove
       #   megatron/core/resharding/ from coverage.omit in
       #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator.
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
       - tests/unit_tests/resharding/
 
       # [not onboarded - transition: export] Model-export tests are not onboarded or validated in this CI runtime yet.
@@ -109,7 +115,9 @@ test_matrix:
       #   this entry on each platform that can run it, and remove
       #   megatron/core/export/ from coverage.omit in
       #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator.
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
       - tests/unit_tests/export/
 
       # [not onboarded - transition: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.

@@ -113,7 +113,11 @@ Onboarding is a three-step platform-file action, and the steps must stay in
 sync: delete the group's ignore entries on every platform that will run it,
 delete the group's source paths from `coverage.omit` in
 `.flagcicd/project.yaml` so the sources re-enter the reported coverage
-denominator, and run both validators. The current whole-directory
+denominator, and run both validators. `coverage.omit` is global: removing an
+entry changes every platform's denominator, so a single-platform onboarding
+needs a denominator policy first (onboard all reporting platforms together,
+or extend the per-platform omit mechanism, which currently only accepts
+vendor plugin directories). The current whole-directory
 `[not onboarded - transition: ...]` entries are a migration measure; the
 architecture evolution plan splits those groups into fine-grained subgroups
 before they come back.

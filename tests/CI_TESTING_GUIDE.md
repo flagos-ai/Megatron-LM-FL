@@ -268,7 +268,13 @@ Onboarding is the reverse, and the steps must stay in sync:
    comment blocks list them).
 2. Delete the group's source paths from `coverage.omit` in
    `.flagcicd/project.yaml`; otherwise the tests execute but the sources stay
-   out of the reported coverage denominator.
+   out of the reported coverage denominator. **`coverage.omit` is global**:
+   removing an entry changes every platform's denominator, and platforms that
+   still ignore the group would report a lower percentage without running any
+   fewer tests. Decide the denominator policy first — either onboard the
+   group on every platform that shares the report in the same change, or
+   extend the per-platform omit mechanism (currently limited to vendor plugin
+   directories) before a single-platform onboarding.
 3. Run both validators and the planner suite.
 
 A catalog group's `paths` and `test_targets` may each contain multiple
