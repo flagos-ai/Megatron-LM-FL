@@ -22,6 +22,7 @@ from megatron.core.context_parallel.layout import (
     _build_thd_zigzag_metadata,
     _local_segment_ids,
 )
+from megatron.core.context_parallel.utils import get_packed_seq_padding_mask
 from megatron.core.packed_seq_params import PackedSeqParams
 from tests.unit_tests.test_utilities import Utils
 
@@ -510,3 +511,24 @@ def test_thd_layout_all_to_all_pads_and_round_trips(tp_size, cp_size):
         torch.testing.assert_close(contiguous.grad, torch.ones_like(contiguous))
     finally:
         Utils.destroy_model_parallel()
+
+
+def _packed():
+    real = torch.tensor([0, 3, 3, 7], dtype=torch.int32)
+    physical = torch.tensor([0, 4, 4, 10], dtype=torch.int32)
+    return PackedSeqParams(
+        qkv_format="thd",
+        cu_seqlens_q=real,
+        cu_seqlens_kv=real,
+        cu_seqlens_q_padded=physical,
+        cu_seqlens_kv_padded=physical,
+        max_seqlen_q=6,
+        max_seqlen_kv=6,
+    )
+
+
+@pytest.mark.parametrize("start,count", [(0, 10), (0, 5), (5, 5)])
+def test_router_padding_uses_real_lengths_and_physical_offsets(start, count):
+    actual = get_packed_seq_padding_mask(_packed(), start, count)
+    oracle = torch.tensor([False, False, False, True, False, False, False, False, True, True])
+    torch.testing.assert_close(actual, oracle[start : start + count])

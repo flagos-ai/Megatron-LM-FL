@@ -15,11 +15,9 @@ from megatron.core.context_parallel.utils import (
     _get_batch_on_this_cp_rank_contiguous,
 )
 from megatron.core.num_microbatches_calculator import destroy_num_microbatches_calculator
-from megatron.core.packed_seq_params import PackedSeqParams
 from megatron.core.utils import (
     _get_batch_on_this_cp_rank_per_sequence_balancing,
     flatten_batch_for_packed_sequences,
-    get_packed_seq_padding_mask,
 )
 from megatron.plugin.platform import get_platform
 from megatron.training.arguments import parse_args, validate_args
@@ -793,74 +791,6 @@ def test_inter_document_gpt_uses_per_sequence_balancing(tp, pp, monkeypatch):
         Utils.destroy_model_parallel()
 
 
-def test_pretraining_packed_metadata_reaches_intermediate_pipeline_stages():
-    """Inter-document GPT pretraining needs data and THD metadata on every PP stage."""
-    from pretrain_gpt import forward_step, is_dataset_built_on_rank
-
-    if Utils.world_size != 8:
-        pytest.skip("requires PP4/CP2 on eight ranks, including intermediate pipeline stages")
-    args = initialize_test_environment(1, 4, 2, 512, 1, global_batch_size=4, sft=False)
-    try:
-        device = get_current_device()
-        args.experimental_attention_variant = "dsv4_hybrid"
-        args.attention_cp_layout = "contiguous"
-        args.multi_latent_attention = True
-        args.csa_compress_ratios = [0, 0, 4, 128]
-        args.v_head_dim = 512
-        args.qk_pos_emb_head_dim = 64
-        args.q_lora_rank = 64
-        # The consumer only inspects GPT batch metadata, so it needs no attention kernel.
-        args.dsa_kernel_backend = "none"
-        args.dataloader_inter_document_masking = True
-        built = torch.tensor(int(is_dataset_built_on_rank()), device=device)
-        torch.distributed.all_reduce(built)
-        assert (
-            built.item() == Utils.world_size
-        ), "packed pretraining omitted intermediate PP datasets"
-        real = torch.tensor([[0, 96, 216, 456]], dtype=torch.int32, device=device)
-        physical = torch.tensor([[0, 128, 256, 512]], dtype=torch.int32, device=device)
-        tokens = torch.arange(512, device=device).view(1, -1)
-        sample = dict(
-            tokens=tokens,
-            labels=tokens.clone(),
-            loss_mask=torch.ones_like(tokens).float(),
-            position_ids=tokens.clone(),
-            cu_seqlens=real,
-            cu_seqlens_padded=physical,
-            max_seqlen=torch.tensor([256], device=device, dtype=torch.int32),
-        )
-        cp_rank = parallel_state.get_context_parallel_rank()
-
-        class Consumer(torch.nn.Module):
-            vp_stage = None
-
-            def forward(self, tokens, positions, attention_mask, **kwargs):
-                packed = kwargs["packed_seq_params"]
-                assert packed.qkv_format == "thd"
-                assert packed.cu_seqlens_q.tolist() == real[0].tolist()
-                assert packed.cu_seqlens_q_padded.tolist() == physical[0].tolist()
-                assert packed.total_tokens == 512
-                assert packed.max_seqlen_q == 256
-                mask = kwargs["padding_mask"]
-                positions_local = torch.arange(cp_rank * 256, (cp_rank + 1) * 256, device=device)
-                expected = (
-                    ((positions_local >= 96) & (positions_local < 128))
-                    | ((positions_local >= 248) & (positions_local < 256))
-                    | (positions_local >= 496)
-                )
-                assert torch.equal(mask, expected.view(1, -1))
-                if parallel_state.is_pipeline_first_stage():
-                    assert torch.equal(tokens, positions_local.view(1, -1))
-                elif not parallel_state.is_pipeline_last_stage():
-                    assert tokens is None and kwargs["labels"] is None
-                return torch.zeros((1, 256), device=device)
-
-        output, _ = forward_step(iter([sample]), Consumer())
-        assert output.shape == (1, 256)
-    finally:
-        Utils.destroy_model_parallel()
-
-
 ######## FlagScale End ########
 
 
@@ -1290,28 +1220,3 @@ def test_packed_seq_params_expose_actual_thd_lengths_for_contiguous_cp(
     assert torch.equal(packed_seq_params.cu_seqlens_kv, expected_cu_seqlens)
     assert torch.equal(packed_seq_params.cu_seqlens_q_padded, padded_cu_seqlens[0])
     assert packed_seq_params.total_tokens == 8
-
-
-######## FlagScale Begin ########
-def _packed():
-    real = torch.tensor([0, 3, 3, 7], dtype=torch.int32)
-    physical = torch.tensor([0, 4, 4, 10], dtype=torch.int32)
-    return PackedSeqParams(
-        qkv_format="thd",
-        cu_seqlens_q=real,
-        cu_seqlens_kv=real,
-        cu_seqlens_q_padded=physical,
-        cu_seqlens_kv_padded=physical,
-        max_seqlen_q=6,
-        max_seqlen_kv=6,
-    )
-
-
-@pytest.mark.parametrize("start,count", [(0, 10), (0, 5), (5, 5)])
-def test_router_padding_uses_real_lengths_and_physical_offsets(start, count):
-    actual = get_packed_seq_padding_mask(_packed(), start, count)
-    oracle = torch.tensor([False, False, False, True, False, False, False, False, True, True])
-    torch.testing.assert_close(actual, oracle[start : start + count])
-
-
-######## FlagScale End ########

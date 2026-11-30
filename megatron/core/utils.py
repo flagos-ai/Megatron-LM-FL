@@ -32,7 +32,6 @@ import torch
 from megatron.core import config
 from megatron.core._rank_utils import log_single_rank
 from megatron.core.package_info import __version__ as mcore_version
-from megatron.core.packed_seq_params import PackedSeqParams
 
 try:
     from torch.distributed._tensor import DTensor
@@ -2158,7 +2157,7 @@ def get_batch_on_this_tp_rank(
             if is_sft or is_hybrid_cp:
                 _broadcast_cu_seqlens(batch['cu_seqlens'])
                 _broadcast(batch['max_seqlen'])
-                _broadcast_cu_seqlens(batch['cu_seqlens_padded'])  # FlagScale Modify
+                _broadcast_cu_seqlens(batch['cu_seqlens_padded'])
             if create_attention_mask_in_dataloader:
                 _broadcast(batch['attention_mask'])
             if is_hybrid_cp:
@@ -2179,7 +2178,7 @@ def get_batch_on_this_tp_rank(
             if is_sft:
                 _broadcast_cu_seqlens(batch['cu_seqlens'])
                 _broadcast(batch['max_seqlen'])
-                _broadcast_cu_seqlens(batch['cu_seqlens_padded'])  # FlagScale Modify
+                _broadcast_cu_seqlens(batch['cu_seqlens_padded'])
             if create_attention_mask_in_dataloader:
                 _broadcast(batch['attention_mask'])
 
@@ -2192,7 +2191,7 @@ def get_batch_on_this_tp_rank(
             if is_sft:
                 _broadcast_cu_seqlens(batch['cu_seqlens'])
                 _broadcast(batch['max_seqlen'])
-                _broadcast_cu_seqlens(batch['cu_seqlens_padded'])  # FlagScale Modify
+                _broadcast_cu_seqlens(batch['cu_seqlens_padded'])
             if create_attention_mask_in_dataloader:
                 _broadcast(batch['attention_mask'])
 
@@ -2206,7 +2205,7 @@ def get_batch_on_this_tp_rank(
 
             _broadcast_cu_seqlens(batch['cu_seqlens'])
             _broadcast(batch['max_seqlen'])
-            _broadcast_cu_seqlens(batch['cu_seqlens_padded'])  # FlagScale Modify
+            _broadcast_cu_seqlens(batch['cu_seqlens_padded'])
 
     else:
         if is_hybrid_cp:
@@ -2262,7 +2261,7 @@ def get_batch_on_this_tp_rank(
             if is_sft or is_hybrid_cp:
                 cu_seqlens = _broadcast_cu_seqlens()
                 _broadcast(max_seqlen)
-                cu_seqlens_padded = _broadcast_cu_seqlens()  # FlagScale Modify
+                cu_seqlens_padded = _broadcast_cu_seqlens()
             if create_attention_mask_in_dataloader:
                 _broadcast(attention_mask)
             if is_hybrid_cp:
@@ -2283,7 +2282,7 @@ def get_batch_on_this_tp_rank(
             if is_sft:
                 cu_seqlens = _broadcast_cu_seqlens()
                 _broadcast(max_seqlen)
-                cu_seqlens_padded = _broadcast_cu_seqlens()  # FlagScale Modify
+                cu_seqlens_padded = _broadcast_cu_seqlens()
             if create_attention_mask_in_dataloader:
                 _broadcast(attention_mask)
 
@@ -2296,7 +2295,7 @@ def get_batch_on_this_tp_rank(
             if is_sft:
                 cu_seqlens = _broadcast_cu_seqlens()
                 _broadcast(max_seqlen)
-                cu_seqlens_padded = _broadcast_cu_seqlens()  # FlagScale Modify
+                cu_seqlens_padded = _broadcast_cu_seqlens()
             if create_attention_mask_in_dataloader:
                 _broadcast(attention_mask)
 
@@ -2309,7 +2308,7 @@ def get_batch_on_this_tp_rank(
 
             cu_seqlens = _broadcast_cu_seqlens()
             _broadcast(max_seqlen)
-            cu_seqlens_padded = _broadcast_cu_seqlens()  # FlagScale Modify
+            cu_seqlens_padded = _broadcast_cu_seqlens()
 
         batch = {
             'tokens': tokens,
@@ -2335,15 +2334,115 @@ def get_batch_on_this_tp_rank(
 def get_sft_batch_on_this_cp_rank(
     batch: dict[str, torch.Tensor], cp_group: torch.distributed.ProcessGroup
 ):
-    """Partition a batch with the per-document zigzag layout."""
-    return _get_batch_on_this_cp_rank_per_document_balancing(batch, cp_group)
+    """Partition an SFT packed-sequence batch across context-parallel ranks using THD indexing.
+
+    For SFT workloads the batch contains multiple variable-length sub-sequences
+    packed contiguously (THD format). This function uses Transformer Engine's
+    ``thd_get_partitioned_indices`` to compute the token indices assigned to the
+    current CP rank and gathers only those tokens from every sequence-dimension
+    tensor in the batch.
+
+    Metadata keys ('attention_mask', 'cu_seqlens', 'cu_seqlens_padded',
+    'max_seqlen', 'local_cp_size', 'hybrid_cp_group') are left unchanged
+    because TE's attention kernels consume them directly.
+
+    Args:
+        batch (dict[str, torch.Tensor]): Batch dict with tensors of shape
+            ``[micro_batch_size, seq_length, ...]``.
+        cp_group (torch.distributed.ProcessGroup): The context-parallel process
+            group.
+
+    Returns:
+        dict[str, torch.Tensor]: The batch with sequence-dimension tensors
+        index-selected to this CP rank's partition.
+    """
+    cp_size = torch.distributed.get_world_size(cp_group)
+    cp_rank = torch.distributed.get_rank(cp_group)
+
+    if cp_size > 1:
+        # cu_seqlens / cu_seqlens_padded carry the dataloader's batch dim (1, n).
+        # tex.thd_get_partitioned_indices expects a 1-D tensor, so squeeze the
+        # batch dim inline without mutating the batch dict.
+        cu_seqlens_for_te = (
+            batch["cu_seqlens_padded"]
+            if batch["cu_seqlens_padded"] is not None
+            else batch["cu_seqlens"]
+        )[0]
+        _validate_per_document_cp_lengths(cu_seqlens_for_te, cp_size)
+        index = tex.thd_get_partitioned_indices(
+            cu_seqlens_for_te,
+            (
+                batch["tokens"].size(1) if batch["tokens"] is not None else batch["labels"].size(1)
+            ),  # NOTE(asolergi-nv): Labels to enable PP!
+            cp_size,
+            cp_rank,
+        )
+        SEQUENCE_KEYS = ('tokens', 'labels', 'loss_mask', 'position_ids')
+        for key in SEQUENCE_KEYS:
+            if batch.get(key) is not None:
+                batch[key] = batch[key].index_select(1, index)
+    return batch
 
 
 def get_pretrain_batch_on_this_cp_rank(
     batch: dict[str, torch.Tensor], cp_group: torch.distributed.ProcessGroup
 ):
-    """Partition a batch with the per-sequence zigzag layout."""
-    return _get_batch_on_this_cp_rank_per_sequence_balancing(batch, cp_group)
+    """Partition a pretraining batch across context-parallel ranks with load-balanced chunking.
+
+    With causal masking, each token only attends to its prior tokens. Simply splitting
+    the sequence into CP chunks can result in severe load imbalance, as chunks at the
+    end of the sequence have bigger workloads than earlier ones. To address this, the
+    sequence is split into ``2 * cp_size`` chunks and assigned in a zigzag pattern:
+    for CP=2 the 4 chunks are assigned as (chunk_0, chunk_3) -> GPU 0 and
+    (chunk_1, chunk_2) -> GPU 1, balancing the workload across the CP group.
+
+    All tensor-valued entries in the batch are partitioned along their sequence
+    dimension (``seq_dim=1`` by default, ``seq_dim=2`` for 'attention_mask').
+    None-valued entries are left unchanged.
+
+    Args:
+        batch (dict[str, torch.Tensor]): Batch dict with tensors of shape
+            ``[micro_batch_size, seq_length, ...]``.
+        cp_group (torch.distributed.ProcessGroup): The context-parallel process
+            group.
+
+    Returns:
+        dict[str, torch.Tensor]: The batch with sequence-dimension tensors
+        sliced to this CP rank's zigzag partition.
+    """
+
+    cp_size = torch.distributed.get_world_size(cp_group)
+    cp_rank = torch.distributed.get_rank(cp_group)
+
+    # HybridCP metadata is not partitioned along the sequence dim — skip by key.
+    # Intermediate PP stages set non-metadata keys to None, so still skip those.
+    METADATA_KEYS = (
+        'cu_seqlens',
+        'cu_seqlens_padded',
+        'max_seqlen',
+        'local_cp_size',
+        'hybrid_cp_group',
+    )
+
+    if cp_size > 1:
+        for key, val in batch.items():
+            if key in METADATA_KEYS or val is None:
+                continue
+            seq_dim = 2 if key == 'attention_mask' else 1
+            val = val.view(
+                *val.shape[0:seq_dim],
+                2 * cp_size,
+                val.shape[seq_dim] // (2 * cp_size),
+                *val.shape[(seq_dim + 1) :],
+            )
+            index = torch.zeros(2, dtype=torch.int64, device=val.device)
+            index[0].fill_(cp_rank)
+            index[1].fill_(2 * cp_size - cp_rank - 1)
+            val = val.index_select(seq_dim, index)
+            val = val.view(*val.shape[0:seq_dim], -1, *val.shape[(seq_dim + 2) :])
+            batch[key] = val
+
+    return batch
 
 
 def get_batch_on_this_cp_rank(
@@ -2924,27 +3023,6 @@ def flatten_batch_for_packed_sequences(batch: Dict[str, Any]) -> Dict[str, Any]:
     return batch
 
 
-######## FlagScale Begin ########
-def get_packed_seq_padding_mask(
-    packed_seq_params: PackedSeqParams, global_start: int, local_rows: int
-) -> torch.Tensor:
-    """Return True for physical padding in a contiguous packed CP shard."""
-    real = packed_seq_params.cu_seqlens_q
-    physical = packed_seq_params.cu_seqlens_q_padded
-    if physical is None:
-        physical = real
-    rows = torch.arange(global_start, global_start + local_rows, device=real.device)
-    if real.numel() < 2:
-        return torch.ones_like(rows, dtype=torch.bool)
-    seq = torch.searchsorted(physical[1:], rows, right=True).clamp_max(real.numel() - 2)
-    valid_lengths = (real[1:] - real[:-1]).clamp_min(0)
-    valid_ends = physical[:-1] + valid_lengths
-    return (rows >= valid_ends[seq]) | (rows >= physical[-1])
-
-
-######## FlagScale End ########
-
-
 def _get_batch_on_this_cp_rank_per_sequence_balancing(
     batch: dict[str, torch.Tensor], cp_group: torch.distributed.ProcessGroup
 ):
@@ -3007,7 +3085,6 @@ def _get_batch_on_this_cp_rank_per_sequence_balancing(
     return batch
 
 
-######## FlagScale Begin ########
 def _validate_per_document_cp_lengths(cu_seqlens: torch.Tensor, cp_size: int) -> None:
     """Reject physical document layouts that THD zigzag attention cannot represent."""
     # Equal front/back segments are required by both TE attention and THD RoPE.
@@ -3019,9 +3096,6 @@ def _validate_per_document_cp_lengths(cu_seqlens: torch.Tensor, cp_size: int) ->
             f"to be divisible by 2 * CP size ({2 * cp_size}); got "
             f"{document_lengths.tolist()}. Supply aligned cu_seqlens_padded or use CP=1."
         )
-
-
-######## FlagScale End ########
 
 
 def _get_batch_on_this_cp_rank_per_document_balancing(
@@ -3059,7 +3133,7 @@ def _get_batch_on_this_cp_rank_per_document_balancing(
             if batch["cu_seqlens_padded"] is not None
             else batch["cu_seqlens"]
         )[0]
-        _validate_per_document_cp_lengths(cu_seqlens_for_te, cp_size)  # FlagScale Modify
+        _validate_per_document_cp_lengths(cu_seqlens_for_te, cp_size)
         index = tex.thd_get_partitioned_indices(
             cu_seqlens_for_te,
             (

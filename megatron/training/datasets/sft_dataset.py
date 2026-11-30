@@ -181,13 +181,10 @@ class SFTDataset(MegatronDataset):
         adjacent_diffs = cu_seqlens[1:] - cu_seqlens[:-1]
         max_seqlen = adjacent_diffs.max()  # max_seqlen is a 0-D tensor
 
-        ######## FlagScale Begin ########
-        if self.config.pad_sft_cu_seqlens:
-            # Repeat the physical endpoint so default_collate can stack samples.
-            padded_cu_seqlens = torch.full((pack_length + 1,), pack_length, dtype=torch.int32)
-            padded_cu_seqlens[: cu_seqlens.numel()] = cu_seqlens
-            cu_seqlens = padded_cu_seqlens
-        ######## FlagScale End ########
+        # Repeat the final offset so default_collate can stack samples with different
+        # document counts. The packed batch merge removes the repeated offsets.
+        padded_cu_seqlens = torch.full((pack_length + 1,), pack_length, dtype=torch.int32)
+        padded_cu_seqlens[: cu_seqlens.numel()] = cu_seqlens
 
         return {
             'tokens': input_ids,
@@ -195,6 +192,6 @@ class SFTDataset(MegatronDataset):
             # 'attention_mask': attention_mask,  # PyTorch collate cannot handle NoneType
             'loss_mask': loss_mask,
             'position_ids': position_ids,
-            'cu_seqlens': cu_seqlens,
+            'cu_seqlens': padded_cu_seqlens,
             'max_seqlen': max_seqlen,
         }

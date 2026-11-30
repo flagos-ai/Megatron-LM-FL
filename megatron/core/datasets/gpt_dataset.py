@@ -69,11 +69,6 @@ class GPTDatasetConfig(BlendedMegatronDatasetConfig):
     inter_document_masking: bool = False
     """Emit document boundaries for packed pretraining."""
 
-    ######## FlagScale Begin ########
-    pad_sft_cu_seqlens: bool = False
-    """Pad SFT offsets to a uniform width for GPT microbatch collation."""
-    ######## FlagScale End ########
-
     sequences_per_dataset: Optional[Dict[str, int]] = None
     """If provided, the sequence and document counts for each dataset. 
        Check --per-dataset-sequences-path
