@@ -74,18 +74,22 @@ class RoutingIntegrityTests(unittest.TestCase):
             self.assertEqual(plan["plan_status"], "blocked")
             self.assertEqual(plan["direct_groups"], ["inference"])
             self.assertEqual(plan["global_groups"]["unmapped_paths"], ["unknown_file.py"])
-            self.assertEqual(plan["direct_gaps"], [])
+            self.assertEqual(
+                [(gap["group"], gap["status"]) for gap in plan["direct_gaps"]],
+                [("inference", "ignored")],
+            )
 
-    def test_changed_planned_tests_reach_executor_and_final_gate(self) -> None:
+    def test_changed_not_onboarded_test_reports_gap_and_keeps_gate(self) -> None:
         test_path = "tests/unit_tests/inference/test_common_inference_params.py"
         plan = build_plan([test_path], platforms=["cuda"])
         self.assertEqual(plan["plan_status"], "partial")
-        self.assertEqual(plan["direct_gaps"], [])
-        platform = plan["platforms"][0]
         self.assertEqual(
-            platform["config_identity"]["planned_execution"],
-            [{"name": "planned-inference", "paths": [test_path]}],
+            [(gap["group"], gap["status"]) for gap in plan["direct_gaps"]],
+            [("inference", "ignored")],
         )
+        platform = plan["platforms"][0]
+        self.assertNotIn("planned_execution", platform["config_identity"])
+        self.assertNotIn("inference", plan["expected_unit_groups"]["cuda"])
         plan["gate_policy"] = {
             "required_plan_status": ["ready", "partial"],
             "allow_catalog_partial": True,
@@ -119,7 +123,6 @@ class RoutingIntegrityTests(unittest.TestCase):
             cwd=ROOT,
             env={
                 **os.environ,
-                "CONFIG_IDENTITY": json.dumps(platform["config_identity"]),
                 "EXPECTED_UNIT_GROUPS": json.dumps(plan["expected_unit_groups"]["cuda"]),
             },
             capture_output=True,
@@ -127,8 +130,8 @@ class RoutingIntegrityTests(unittest.TestCase):
             timeout=10,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn({"name": "planned-inference", "path": test_path}, json.loads(run.stdout))
-        # A successful report that omits the temporary group must still fail.
+        self.assertNotIn("planned-inference", json.loads(run.stdout))
+        # A successful report that omits an expected group must still fail.
         expected = plan["expected_unit_groups"]["cuda"]
         errors = gate.verify_attestations(
             plan,
@@ -138,7 +141,7 @@ class RoutingIntegrityTests(unittest.TestCase):
                     "platform": "cuda",
                     "device": "a100",
                     "expected_groups": expected,
-                    "executed_groups": [name for name in expected if name != "planned-inference"],
+                    "executed_groups": expected[:-1],
                     "status": "passed",
                     "groups": [],
                 }
@@ -315,14 +318,14 @@ class CandidateConfigTests(unittest.TestCase):
             project["gate_policy"]["manual"]["allow_catalog_partial"] = not trusted_policy[
                 "allow_catalog_partial"
             ]
-            for group in project["test_groups"]:
-                if group["name"] == "inference":
-                    group["status"] = "active"
-                    group.pop("reason", None)
             project_path.write_text(yaml.safe_dump(project))
-            # Activating a group needs only the project contract: no platform
-            # file lists execution groups any more.
+            # Onboarding a group needs only the platform's ignore list: the
+            # candidate drops cuda's whole-scope ignore entry for inference.
             config_path = root / ".github/configs/cuda.yml"
+            config_text = config_path.read_text()
+            ignore_line = "\n      - tests/unit_tests/inference/\n"
+            self.assertIn(ignore_line, config_text)
+            config_path.write_text(config_text.replace(ignore_line, "\n", 1))
             self.assertNotIn(
                 "groups", yaml.safe_load(config_path.read_text())["test_matrix"]["unit"]
             )
@@ -382,7 +385,7 @@ class CandidateConfigTests(unittest.TestCase):
             step = next(
                 step
                 for step in workflow["jobs"]["checkout_and_config"]["steps"]
-                if step.get("name") == "Verify planned configuration identity"
+                if step.get("name") == "Verify configuration identity"
             )
             script = step["run"].split("<<'PYCODE'\n")[1].rsplit("PYCODE", 1)[0]
             env = {**os.environ, "CONFIG_IDENTITY": json.dumps(identity), "PLATFORM": "cuda"}

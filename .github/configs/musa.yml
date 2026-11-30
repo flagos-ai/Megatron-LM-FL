@@ -46,15 +46,11 @@ test_matrix:
     pytest_extra_args:
       - -m
       - not experimental and not flaky_in_dev
-    # Start with a conservative MUSA smoke set while validating runtime and TE plugin coverage.
-    unsupported_groups:
-      optimizer: "Optimizer tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage."
-      extensions: "Extension tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage."
-      a2a_overlap: "All-to-all overlap tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage."
-      flagcicd_cov: "FlagCICD supplementary coverage cases are written and validated against CUDA only."
-      dsa_kernel: "DSA Triton tests require SM90+ CUDA hardware; this runtime has no compatible runner."
-      plugin: "The MUSA smoke configuration does not include the plugin test directory yet."
-      transformer: "Transformer unit tests currently run only on CUDA."
+    # Unified ignore list for unit tests: the only opt-out channel. Entries are
+    # files, directories, or node IDs; directories ignore every test below them
+    # and node IDs deselect a single case. A group-level opt-out lists the
+    # group's whole test_targets - delete those entries to re-enable the group
+    # on this platform.
     ignored_tests:
       # ── Core tests that genuinely require CUDA/NCCL/Apex/TE GPU paths ──────────
       - tests/unit_tests/test_fp8_param.py          # FP8 training with TE + CUDA graphs
@@ -300,6 +296,74 @@ test_matrix:
       - tests/unit_tests/fusions/test_mla_yarn_rope_apply.py
       # MUSA produces a wider tolerance for this fused-softmax comparison.
       - tests/unit_tests/fusions/test_torch_softmax.py::TestTorchSoftmax::test_causal_mask_equal_scores
+
+      # [group opt-out: transformer] Transformer unit tests currently run only on CUDA.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/transformer/
+
+      # [group opt-out: optimizer] Optimizer tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/optimizer/
+
+      # [group opt-out: extensions] Extension tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/extension/
+
+      # [group opt-out: a2a_overlap] All-to-all overlap tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/a2a_overlap/
+
+      # [group opt-out: plugin] The MUSA smoke configuration does not include the plugin test directory yet.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - megatron/plugin/tests/
+
+      # [group opt-out: dsa_kernel] DSA Triton tests require SM90+ CUDA hardware; this runtime has no compatible runner.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/plugin/
+
+      # [group opt-out: flagcicd_cov] FlagCICD supplementary coverage cases are written and validated against CUDA only.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/flagcicd_cov/
+
+      # [not onboarded: inference] Inference tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/inference/
+
+      # [not onboarded: rl] RL tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/rl/
+
+      # [not onboarded: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/training/
+
+      # [not onboarded: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/ssm/
+
+      # [not onboarded: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/resharding/
+
+      # [not onboarded: export] Model-export tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/export/
+
+      # [not onboarded: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/elastification/
+
+      # [not onboarded: tools] CPU-only tools tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/tools/
       # test_preprocess_mmdata uses the locally mounted GPT-2 tokenizer and
       # generates all dataset inputs in a temporary directory.
 

@@ -75,7 +75,7 @@ jobs:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
 
-      - name: Verify planned configuration identity
+      - name: Verify configuration identity
         if: inputs.config_identity != ''
         env:
           CONFIG_IDENTITY: ${{ inputs.config_identity }}

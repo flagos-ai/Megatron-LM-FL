@@ -58,8 +58,11 @@ test_matrix:
       - megatron/plugin/kunlunxin/
       - megatron/plugin/metax/
       - megatron/plugin/mthreads/
-    unsupported_groups:
-      dsa_kernel: "DSA Triton kernels require SM90+; CUDA CI currently runs on A100 (SM80)."
+    # Unified ignore list for unit tests: the only opt-out channel. Entries are
+    # files, directories, or node IDs; directories ignore every test below them
+    # and node IDs deselect a single case. A group-level opt-out lists the
+    # group's whole test_targets - delete those entries to re-enable the group
+    # on this platform.
     # Ignored test files for unit tests
     # These files will be skipped when running pytest
     ignored_tests:
@@ -800,6 +803,50 @@ test_matrix:
       - tests/unit_tests/flagcicd_cov/moe_paged_stash/test_paged_stash_schedule_cov.py::test_paged_stash_iteration_leaves_no_pending_work_behind
       - tests/unit_tests/flagcicd_cov/moe_paged_stash/test_paged_stash_schedule_cov.py::test_paged_stash_iteration_returns_all_pages_to_the_free_list
       - tests/unit_tests/flagcicd_cov/moe_paged_stash/test_paged_stash_schedule_cov.py::test_paged_stash_iteration_records_the_schedule_in_order
+
+      # [group opt-out: dsa_kernel] DSA Triton kernels require SM90+; CUDA CI currently runs on A100 (SM80).
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/plugin/
+
+      # [not onboarded: inference] Inference tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/inference/
+
+      # [not onboarded: rl] RL tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/rl/
+
+      # [not onboarded: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/training/
+
+      # [not onboarded: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/ssm/
+
+      # [not onboarded: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/resharding/
+
+      # [not onboarded: export] Model-export tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/export/
+
+      # [not onboarded: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/elastification/
+
+      # [not onboarded: tools] CPU-only tools tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/tools/
 
   functional:
     train:

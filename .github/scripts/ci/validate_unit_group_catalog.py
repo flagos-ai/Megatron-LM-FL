@@ -48,34 +48,28 @@ def collect_errors(
                 errors.append(
                     f"Platform {name} executes group {group_name!r} that is absent from the catalog"
                 )
-        for group_name in platform.unsupported_groups:
-            group = catalog.groups.get(group_name)
-            if group is None:
+        for group_name, group in catalog.groups.items():
+            if not unit_group_routing.group_fully_ignored(group, platform):
+                continue
+            if group_name in required:
                 errors.append(
-                    f"Platform {name} declares unsupported group {group_name!r} "
-                    "that is absent from the catalog"
-                )
-            elif group.status not in {"active", "planned"}:
-                errors.append(
-                    f"Platform {name} declares {group.status} group {group_name!r} as unsupported"
-                )
-            elif group_name in required:
-                errors.append(
-                    f"Platform {name} declares required group {group_name!r} as unsupported"
+                    f"Platform {name} fully ignores required group {group_name!r} "
+                    "(every test target is in ignored_tests)"
                 )
 
     for group_name, group in catalog.groups.items():
-        if group.status != "active":
-            continue
         # A logical group runs on every platform that does not opt out, so an
-        # empty owner set means every platform declares it unsupported.
+        # empty owner set means every platform ignores its whole scope.
         owners = [
             name
             for name, platform in platforms.items()
-            if group_name not in platform.unsupported_groups
+            if not unit_group_routing.group_fully_ignored(group, platform)
         ]
         if not owners:
-            errors.append(f"Active group {group_name!r} is not executed by any platform")
+            print(
+                f"::notice::Group {group_name!r} is not onboarded on any platform "
+                "(fully ignored everywhere)"
+            )
     for group_name in required:
         group = catalog.groups[group_name]
         effective = group.execution_group or group_name
@@ -127,17 +121,15 @@ def main() -> int:
     for group_name in sorted(catalog.groups):
         group = catalog.groups[group_name]
         effective = group.execution_group or group_name
-        owners = [
+        owners = sorted(
             name
             for name in executable.get(effective, [])
-            if group_name not in platforms[name].unsupported_groups
-        ]
-        if group.status != "active":
-            print(f"  {group_name}: {group.status} ({group.reason})")
-        elif owners:
+            if not unit_group_routing.group_fully_ignored(group, platforms[name])
+        )
+        if owners:
             print(f"  {group_name}: {', '.join(owners)}")
         else:
-            print(f"  {group_name}: active without a platform execution mapping")
+            print(f"  {group_name}: not onboarded on any platform (fully ignored)")
 
     if errors:
         for error in errors:

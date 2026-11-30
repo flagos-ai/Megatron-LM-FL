@@ -40,18 +40,11 @@ test_matrix:
       - -m
       - not experimental and not flaky_in_dev
     experimental_pytest_extra_args: []
-    # Matches the nine groups attempted manually. Transformer is not onboarded yet.
-    # Temporary runtime-capability quarantine from the 2026-09-20 manual runs.
-    # Re-enable after the matching dependency fix passes the affected tests.
-    # Unknown timeouts and missing test assets must remain visible failures.
-    # Node IDs (including parameter prefixes) become --deselect in the common runner.
-    unsupported_groups:
-      optimizer: "Optimizer tests are not onboarded or validated in the ppu CI runtime; CUDA provides execution coverage."
-      extensions: "Extension tests are not onboarded or validated in the ppu CI runtime; CUDA provides execution coverage."
-      a2a_overlap: "All-to-all overlap tests are not onboarded or validated in the ppu CI runtime; CUDA provides execution coverage."
-      flagcicd_cov: "FlagCICD supplementary coverage cases are written and validated against CUDA only."
-      dsa_kernel: "DSA Triton tests require SM90+ CUDA hardware; this runtime has no compatible runner."
-      transformer: "Transformer unit tests currently run only on CUDA."
+    # Unified ignore list for unit tests: the only opt-out channel. Entries are
+    # files, directories, or node IDs; directories ignore every test below them
+    # and node IDs deselect a single case. A group-level opt-out lists the
+    # group's whole test_targets - delete those entries to re-enable the group
+    # on this platform.
     ignored_tests:
       # Core: TE-FL FusedSGD passes 11 arguments to an 8-argument implementation.
       # Both functions use FusedSGD as their reference even at 100% CPU offload.
@@ -207,6 +200,70 @@ test_matrix:
       # (FileMetadataError: firewall/proxy/SSL). Missing tokenizer asset; every
       # other platform config ignores this file.
       - tests/unit_tests/tokenizers/test_tokenizer.py
+
+      # [group opt-out: transformer] Transformer unit tests currently run only on CUDA.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/transformer/
+
+      # [group opt-out: optimizer] Optimizer tests are not onboarded or validated in the ppu CI runtime; CUDA provides execution coverage.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/optimizer/
+
+      # [group opt-out: extensions] Extension tests are not onboarded or validated in the ppu CI runtime; CUDA provides execution coverage.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/extension/
+
+      # [group opt-out: a2a_overlap] All-to-all overlap tests are not onboarded or validated in the ppu CI runtime; CUDA provides execution coverage.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/a2a_overlap/
+
+      # [group opt-out: dsa_kernel] DSA Triton tests require SM90+ CUDA hardware; this runtime has no compatible runner.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/plugin/
+
+      # [group opt-out: flagcicd_cov] FlagCICD supplementary coverage cases are written and validated against CUDA only.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/flagcicd_cov/
+
+      # [not onboarded: inference] Inference tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/inference/
+
+      # [not onboarded: rl] RL tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/rl/
+
+      # [not onboarded: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/training/
+
+      # [not onboarded: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/ssm/
+
+      # [not onboarded: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/resharding/
+
+      # [not onboarded: export] Model-export tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/export/
+
+      # [not onboarded: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/elastification/
+
+      # [not onboarded: tools] CPU-only tools tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/tools/
 
   functional:
     train:

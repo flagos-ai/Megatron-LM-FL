@@ -38,14 +38,16 @@ class ExecutionPathsTests(unittest.TestCase):
         paths = routing.execution_paths(self.catalog, load("musa"), "core")
         self.assertEqual(paths, ("tests/unit_tests/test_*.py",))
 
-    def test_unsupported_groups_are_never_part_of_an_execution_group(self) -> None:
+    def test_fully_ignored_groups_are_never_part_of_an_execution_group(self) -> None:
         for name in generate_matrix._load_watch_rules(CONFIGS):
             platform = load(name)
-            for group in platform.unsupported_groups:
-                with self.subTest(platform=name, group=group):
-                    effective = self.catalog.groups[group].execution_group or group
+            for group_name, group in self.catalog.groups.items():
+                if not routing.group_fully_ignored(group, platform):
+                    continue
+                with self.subTest(platform=name, group=group_name):
+                    effective = group.execution_group or group_name
                     executed = " ".join(routing.execution_paths(self.catalog, platform, effective))
-                    for path in self.catalog.groups[group].test_targets:
+                    for path in group.test_targets:
                         self.assertFalse(
                             routing.execution_covers(executed, path),
                             f"{path} still executes on {name}",
@@ -126,11 +128,6 @@ class ResolverTests(unittest.TestCase):
         groups = resolver.resolve(self.catalog, self.platform, ["models", "core"])
         self.assertEqual([group["name"] for group in groups], ["core", "models"])
 
-    def test_planned_test_files_get_an_ephemeral_group(self) -> None:
-        identity = {"planned_execution": [{"name": "planned-tools", "paths": [PLANNED_TEST]}]}
-        groups = resolver.resolve(self.catalog, self.platform, ["planned-tools"], identity)
-        self.assertEqual(groups, [{"name": "planned-tools", "path": PLANNED_TEST}])
-
     def test_a_new_catalog_group_needs_no_platform_edit(self) -> None:
         groups = dict(self.catalog.groups)
         groups["brand_new"] = dataclasses.replace(
@@ -147,9 +144,9 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(resolved["brand_new"], "tests/unit_tests/brand_new/")
 
     def test_opting_out_only_hides_the_named_group(self) -> None:
+        fusions = self.catalog.groups["fusions"]
         platform = dataclasses.replace(
-            self.platform,
-            unsupported_groups={**self.platform.unsupported_groups, "fusions": "no fused kernels"},
+            self.platform, ignored_tests=self.platform.ignored_tests + fusions.test_targets
         )
         resolved = {group["name"] for group in resolver.resolve(self.catalog, platform)}
         self.assertNotIn("fusions", resolved)
@@ -160,19 +157,16 @@ class ResolverTests(unittest.TestCase):
             resolver.resolve(self.catalog, self.platform, ["not-a-group"])
         self.assertIn("absent from the catalog execution groups", str(raised.exception))
 
-    def test_temporary_group_rejects_a_source_path(self) -> None:
-        identity = {
-            "planned_execution": [{"name": "planned-tools", "paths": ["megatron/core/utils.py"]}]
-        }
-        with self.assertRaises(resolver.ResolutionError) as raised:
-            resolver.resolve(self.catalog, self.platform, None, identity)
-        self.assertIn("Invalid temporary test path", str(raised.exception))
-
-    def test_temporary_group_may_not_shadow_a_configured_group(self) -> None:
-        identity = {"planned_execution": [{"name": "core", "paths": [PLANNED_TEST]}]}
-        with self.assertRaises(resolver.ResolutionError) as raised:
-            resolver.resolve(self.catalog, self.platform, None, identity)
-        self.assertIn("Invalid or duplicate temporary group", str(raised.exception))
+    def test_partial_ignore_keeps_the_group_running(self) -> None:
+        # Ignoring one file inside a group's scope leaves the group executable;
+        # only listing every test target opts the whole group out.
+        platform = dataclasses.replace(
+            self.platform,
+            ignored_tests=self.platform.ignored_tests
+            + ("tests/unit_tests/models/test_gpt_model.py",),
+        )
+        resolved = {group["name"] for group in resolver.resolve(self.catalog, platform)}
+        self.assertIn("models", resolved)
 
 
 if __name__ == "__main__":

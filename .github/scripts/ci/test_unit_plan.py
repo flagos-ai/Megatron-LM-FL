@@ -141,16 +141,16 @@ class CatalogTests(unittest.TestCase):
     def test_catalog_defines_the_coverage_boundary(self):
         self.assertEqual(self.catalog.coverage_sources, ("megatron/plugin/", "megatron/core/"))
 
-    def test_coverage_omits_only_test_code_and_planned_group_sources(self):
-        planned = {
-            path
-            for group in self.catalog.groups.values()
-            if group.status == "planned"
-            for path in group.paths
-        }
+    def test_coverage_omits_only_test_code_and_not_onboarded_group_sources(self):
+        not_onboarded_paths = set()
+        for group in self.catalog.groups.values():
+            if all(
+                routing.group_fully_ignored(group, platform) for platform in self.platforms.values()
+            ):
+                not_onboarded_paths.update(group.paths)
         for path in self.catalog.coverage_omit:
             with self.subTest(path=path):
-                self.assertTrue(path == "megatron/plugin/tests/" or path in planned)
+                self.assertTrue(path == "megatron/plugin/tests/" or path in not_onboarded_paths)
 
     def test_platform_coverage_omit_is_limited_to_vendor_plugin_directories(self):
         for name, platform in self.platforms.items():
@@ -166,36 +166,23 @@ class CatalogTests(unittest.TestCase):
                 catalog = dataclasses.replace(self.catalog, coverage_omit=(path,))
                 self.assertTrue(any("Coverage omit path" in e for e in catalog.validate(ROOT)))
 
-    def test_active_groups_have_a_platform_owner(self):
+    def test_not_onboarded_groups_are_fully_ignored_everywhere(self):
         for name, group in self.catalog.groups.items():
-            if group.status != "active":
-                continue
             with self.subTest(group=name):
-                self.assertTrue(
-                    any(
-                        name not in platform.unsupported_groups
-                        for platform in self.platforms.values()
-                    )
-                )
+                owners = [
+                    platform
+                    for platform in self.platforms.values()
+                    if not routing.group_fully_ignored(group, platform)
+                ]
+                if not owners:
+                    for platform in self.platforms.values():
+                        self.assertTrue(
+                            routing.group_fully_ignored(group, platform),
+                            f"group {name} must be fully ignored on every platform",
+                        )
 
-    def test_planned_groups_are_not_executable(self):
+    def test_test_targets_are_executed_exactly_unless_fully_ignored(self):
         for name, group in self.catalog.groups.items():
-            if group.status != "planned":
-                continue
-            effective = group.execution_group or name
-            with self.subTest(group=name):
-                self.assertTrue(group.reason)
-                self.assertFalse(
-                    any(
-                        effective in routing.execution_groups(self.catalog, platform)
-                        for platform in self.platforms.values()
-                    )
-                )
-
-    def test_test_targets_are_executed_exactly_unless_unsupported(self):
-        for name, group in self.catalog.groups.items():
-            if group.status != "active":
-                continue
             effective = group.execution_group or name
             for platform_name, platform in self.platforms.items():
                 with self.subTest(group=name, platform=platform_name):
@@ -205,27 +192,27 @@ class CatalogTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         covered,
-                        name not in platform.unsupported_groups,
-                        f"{name} on {platform_name} must run exactly when it is not unsupported",
+                        not routing.group_fully_ignored(group, platform),
+                        f"{name} on {platform_name} must run exactly when its scope is "
+                        "not fully ignored",
                     )
 
-    def test_platform_unsupported_groups_are_valid(self):
+    def test_platform_group_opt_outs_list_whole_targets(self):
         for platform_name, platform in self.platforms.items():
-            for name, reason in platform.unsupported_groups.items():
-                group = self.catalog.groups[name]
+            for name, group in self.catalog.groups.items():
+                if not routing.group_fully_ignored(group, platform):
+                    continue
                 effective = group.execution_group or name
                 with self.subTest(platform=platform_name, group=name):
-                    self.assertTrue(reason)
-                    self.assertIn(group.status, {"active", "planned"})
-                    if group.status != "active":
-                        continue
+                    self.assertTrue(group.test_targets)
+                    # An alias group opts out by removing its targets from the
+                    # shared execution group, not by dropping the group itself.
                     executed = " ".join(routing.execution_paths(self.catalog, platform, effective))
                     self.assertFalse(
                         all(
                             routing.execution_covers(executed, path) for path in group.test_targets
                         ),
-                        "an unsupported declaration must cover at least one "
-                        "unexecuted test target",
+                        "a fully ignored group's targets must not execute " "on this platform",
                     )
 
     def test_validator_accepts_the_catalog_and_platforms(self):
@@ -233,9 +220,11 @@ class CatalogTests(unittest.TestCase):
             validator.collect_errors(ROOT, CONFIGS, self.catalog, self.platforms, "L1"), []
         )
 
-    def test_validator_accepts_planned_platform_exclusion(self):
+    def test_validator_accepts_platform_group_exclusion(self):
+        inference = self.catalog.groups["inference"]
         platform = dataclasses.replace(
-            self.platforms["cuda"], unsupported_groups={"inference": "runtime not adapted"}
+            self.platforms["cuda"],
+            ignored_tests=self.platforms["cuda"].ignored_tests + inference.test_targets,
         )
         self.assertEqual(
             validator.collect_errors(
@@ -244,32 +233,29 @@ class CatalogTests(unittest.TestCase):
             [],
         )
 
-    def test_validator_rejects_group_opted_out_everywhere(self):
+    def test_validator_accepts_group_opted_out_everywhere(self):
+        models = self.catalog.groups["models"]
         platforms = {
             name: dataclasses.replace(
-                platform,
-                unsupported_groups={**platform.unsupported_groups, "models": "not validated"},
+                platform, ignored_tests=platform.ignored_tests + models.test_targets
             )
             for name, platform in self.platforms.items()
         }
-        errors = validator.collect_errors(ROOT, CONFIGS, self.catalog, platforms, "L1")
-        self.assertTrue(
-            any(
-                "Active group 'models' is not executed by any platform" in error for error in errors
-            ),
-            errors,
-        )
+        # A group fully ignored everywhere is reported as a notice, not an
+        # error: platform opt-outs are the platform owners' call.
+        self.assertEqual(validator.collect_errors(ROOT, CONFIGS, self.catalog, platforms, "L1"), [])
 
-    def test_validator_rejects_required_unsupported_declaration(self):
+    def test_validator_rejects_required_fully_ignored_group(self):
+        core = self.catalog.groups["core"]
         platform = dataclasses.replace(
-            self.platforms["cuda"], unsupported_groups={"core": "temporarily disabled"}
+            self.platforms["cuda"],
+            ignored_tests=self.platforms["cuda"].ignored_tests + core.test_targets,
         )
         errors = validator.collect_errors(
             ROOT, CONFIGS, self.catalog, {**self.platforms, "cuda": platform}, "L1"
         )
         self.assertTrue(
-            any("declares required group 'core' as unsupported" in error for error in errors),
-            errors,
+            any("fully ignores required group 'core'" in error for error in errors), errors
         )
 
     def test_platform_config_rejects_group_list(self):
@@ -305,9 +291,10 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(validator.collect_errors(ROOT, CONFIGS, catalog, platforms, "alias"), [])
 
     def test_validator_rejects_required_alias_without_execution_group(self):
+        core = self.catalog.groups["core"]
         missing = dataclasses.replace(
             self.platforms["cuda"],
-            unsupported_groups={"core": "core is unavailable on this platform"},
+            ignored_tests=self.platforms["cuda"].ignored_tests + core.test_targets,
         )
         levels = dict(self.catalog.levels)
         levels["alias"] = routing.Level(
@@ -367,7 +354,7 @@ class CatalogTests(unittest.TestCase):
                 routing.load_catalog(path)
         self.assertIn("execution_group targets unknown group", str(raised.exception))
 
-    def test_catalog_rejects_alias_to_non_active_group(self):
+    def test_catalog_rejects_removed_status_key(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "project.yaml"
             write_project_fixture(
@@ -385,7 +372,7 @@ class CatalogTests(unittest.TestCase):
             )
             with self.assertRaises(routing.CatalogError) as raised:
                 routing.load_catalog(path)
-        self.assertIn("execution_group targets planned group", str(raised.exception))
+        self.assertIn("status", str(raised.exception))
 
     def test_execution_coverage_matches_directories_and_globs(self):
         # A directory covers files, subdirectories, and globs beneath it.
@@ -497,7 +484,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selected_names(plan, "cuda"), ["core", "plugin"])
         self.assertEqual(execution_names(plan, "cuda"), {"core"})
 
-    def test_changed_planned_inference_executes_without_activating_catalog(self):
+    def test_changed_not_onboarded_test_falls_back_and_reports_gap(self):
         self.assertEqual(
             self.catalog.matches("tests/unit_tests/inference/test_common_inference_params.py"),
             "inference",
@@ -506,53 +493,41 @@ class SelectionTests(unittest.TestCase):
             ["tests/unit_tests/inference/test_common_inference_params.py"], platforms=["cuda"]
         )
         platform = platform_plan(plan, "cuda")
-        self.assertEqual([group["name"] for group in platform["planned"]], ["inference"])
+        self.assertEqual([group["name"] for group in platform["ignored"]], ["inference"])
+        # The platform falls back to its full executable set, so coverage never
+        # narrows around a group the platform cannot run.
         self.assertEqual(
-            execution_names(plan, "cuda"),
-            (set(platform["configured_groups"]) - PR_EXCLUDED) | {"planned-inference"},
+            execution_names(plan, "cuda"), set(platform["configured_groups"]) - PR_EXCLUDED
         )
-        self.assertEqual(plan["direct_gaps"], [])
+        self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
+        self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
-    def test_deleted_planned_test_is_reported_without_execution(self):
+    def test_deleted_not_onboarded_test_is_reported_without_execution(self):
         plan = build_plan(["tests/unit_tests/inference/test_deleted.py"], platforms=["cuda"])
         self.assertEqual(plan["plan_status"], "partial")
-        self.assertNotIn("planned-inference", execution_names(plan, "cuda"))
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
+        self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
-    def test_changed_planned_test_skips_explicit_platform_exclusion(self):
+    def test_changed_not_onboarded_test_reports_platform_opt_out(self):
         units = load_platforms()
+        inference = self.catalog.groups["inference"]
         units["cuda"] = dataclasses.replace(
-            units["cuda"], unsupported_groups={"inference": "missing runtime dependency"}
+            units["cuda"], ignored_tests=units["cuda"].ignored_tests + inference.test_targets
         )
         path = "tests/unit_tests/inference/test_common_inference_params.py"
         plan = build_plan([path], platforms=["cuda"], units=units)
         self.assertEqual(plan["plan_status"], "partial")
-        self.assertNotIn("planned-inference", execution_names(plan, "cuda"))
-        self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
         platform = plan["platforms"][0]
-        self.assertEqual(
-            platform["planned_skipped"],
-            [
-                {
-                    "name": "planned-inference",
-                    "paths": [path],
-                    "skip_reason": "missing runtime dependency",
-                }
-            ],
-        )
-        self.assertEqual(platform["planned"], [])
-        self.assertIn("inference", {group["name"] for group in platform["unsupported"]})
+        self.assertIn("inference", {group["name"] for group in platform["ignored"]})
         self.assertEqual(
             execution_names(plan, "cuda"),
             set(routing.execution_groups(self.catalog, units["cuda"])) - PR_EXCLUDED,
         )
-        # Another selected platform still executes the temporary group.
-        mixed = build_plan([path], platforms=["cuda", "ascend"], units=units)
-        self.assertEqual(mixed["direct_gaps"], [])
-        self.assertIn("planned-inference", execution_names(mixed, "ascend"))
-        self.assertNotIn("planned-inference", execution_names(mixed, "cuda"))
+        # Every platform ignores inference, so the gap is advisory everywhere.
+        self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
+        self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
-    def test_dsa_kernel_tests_are_deferred_without_sm90_cuda(self):
+    def test_dsa_kernel_tests_are_not_onboarded(self):
         self.assertEqual(
             self.catalog.matches("tests/unit_tests/plugin/dsa_kernel/test_fused_dsa.py"),
             "dsa_kernel",
@@ -561,15 +536,13 @@ class SelectionTests(unittest.TestCase):
             ["tests/unit_tests/plugin/dsa_kernel/test_fused_dsa.py"], platforms=["cuda"]
         )
         platform = platform_plan(plan, "cuda")
-        self.assertEqual(platform["planned"], [])
+        self.assertIn("dsa_kernel", {group["name"] for group in platform["ignored"]})
         self.assertNotIn("dsa_kernel", execution_names(plan, "cuda"))
         self.assertEqual(plan["plan_status"], "partial")
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["dsa_kernel"])
-        self.assertEqual(
-            [group["name"] for group in platform["planned_skipped"]], ["planned-dsa_kernel"]
-        )
+        self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
-    def test_newly_onboarded_groups_execute_for_mixed_pr_changes(self):
+    def test_not_onboarded_groups_execute_for_mixed_pr_changes(self):
         plan = build_plan(
             [
                 "tests/unit_tests/conftest.py",
@@ -581,15 +554,15 @@ class SelectionTests(unittest.TestCase):
         )
         self.assertEqual(plan["plan_status"], "partial")
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["dsa_kernel"])
-        self.assertEqual(plan["direct_gaps"][0]["status"], "planned")
+        self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
         self.assertEqual(plan["global_groups"]["unmapped_paths"], [])
         groups = {"optimizer", "extensions", "a2a_overlap"}
         self.assertTrue(groups <= execution_names(plan, "cuda"))
         self.assertNotIn("dsa_kernel", execution_names(plan, "cuda"))
         for platform in plan["platforms"]:
             if platform["name"] != "cuda":
-                unsupported = {group["name"] for group in platform["unsupported"]}
-                self.assertTrue(groups <= unsupported)
+                ignored = {group["name"] for group in platform["ignored"]}
+                self.assertTrue(groups <= ignored)
 
     def test_shared_unit_conftest_has_no_unmapped_paths(self):
         plan = build_plan(["tests/unit_tests/conftest.py"], platforms=["cuda"])
@@ -668,15 +641,15 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(plan["global_groups"]["fallback"])
         self.assertEqual(plan["direct_groups"], [])
 
-    def test_direct_planned_source_group_executes_related_tests(self):
+    def test_direct_not_onboarded_source_group_falls_back(self):
         plan = build_plan(["megatron/core/inference/engine.py"], platforms=["cuda"])
         self.assertEqual(plan["plan_status"], "partial")
         self.assertEqual(plan["direct_groups"], ["inference"])
         self.assertEqual(plan["global_groups"]["direct_groups"], ["inference"])
-        self.assertEqual(plan["direct_gaps"], [])
-        self.assertIn("planned-inference", execution_names(plan, "cuda"))
+        self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
+        self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
         self.assertEqual(
-            [group["name"] for group in platform_plan(plan, "cuda")["planned"]], ["inference"]
+            [group["name"] for group in platform_plan(plan, "cuda")["ignored"]], ["inference"]
         )
         with tempfile.TemporaryDirectory() as directory:
             summary = pathlib.Path(directory) / "summary.md"
@@ -685,8 +658,7 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn("**Plan blocked:", text)
         self.assertEqual(
             execution_names(plan, "cuda"),
-            set(routing.execution_groups(self.catalog, load_platforms()["cuda"])) - PR_EXCLUDED
-            | {"planned-inference"},
+            set(routing.execution_groups(self.catalog, load_platforms()["cuda"])) - PR_EXCLUDED,
         )
 
     def test_training_source_keeps_shared_tests_and_scopes_msc_ignore(self):
@@ -701,22 +673,21 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(test_file, training_files)
         for name, platform in platforms.items():
             with self.subTest(platform=name):
-                identity = platform_plan(plan, name)["config_identity"]
-                resolved = resolver.resolve(self.catalog, platform, ["planned-training"], identity)
-                self.assertEqual(set(resolved[0]["path"].split()), training_files)
+                # Training is not onboarded anywhere, so no platform resolves a
+                # training execution group; the platform falls back instead.
+                self.assertNotIn("training", execution_names(plan, name))
                 ignored = platform.data["test_matrix"]["unit"]["ignored_tests"]
                 self.assertNotIn(test_file, ignored)
                 self.assertEqual(msc_case in ignored, name in {"enflame", "hygon", "ppu"})
 
-    def test_direct_unsupported_group_blocks_the_plan(self):
+    def test_direct_group_ignored_on_selected_platform_blocks_the_plan(self):
         plan = build_plan(["megatron/plugin/Ascend/ascend_plugin.py"], platforms=["musa"])
         self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual(plan["direct_groups"], ["plugin"])
         gap = plan["direct_gaps"][0]
         self.assertEqual(gap["group"], "plugin")
-        self.assertEqual(gap["status"], "active")
-        self.assertEqual(gap["platforms"][0]["status"], "unsupported")
-        self.assertIn("MUSA smoke", gap["platforms"][0]["reason"])
+        self.assertEqual(gap["status"], "unresolved")
+        self.assertEqual(gap["platforms"][0]["status"], "ignored")
 
     def test_shared_fallback_is_partial(self):
         plan = build_plan([".github/workflows/ci.yml"], platforms=["cuda"])
@@ -780,12 +751,16 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(plan["selected_logical_groups"]), 15)
         self.assertEqual(len(plan["expected_unit_groups"]["cuda"]), 14)
 
-    def test_configured_selection_excludes_planned_groups(self):
+    def test_configured_selection_excludes_not_onboarded_groups(self):
         plan = build_plan([], selection="configured", event="schedule", platforms=["cuda"])
-        planned = {name for name, group in self.catalog.groups.items() if group.status == "planned"}
-        self.assertTrue(planned)
-        self.assertEqual(set(plan["selected_logical_groups"]) & planned, set())
-        self.assertEqual(platform_plan(plan, "cuda")["planned"], [])
+        not_onboarded = {
+            name
+            for name, group in self.catalog.groups.items()
+            if all(routing.group_fully_ignored(group, p) for p in self.platforms.values())
+        }
+        self.assertTrue(not_onboarded)
+        self.assertEqual(set(plan["selected_logical_groups"]) & not_onboarded, set())
+        self.assertEqual(platform_plan(plan, "cuda")["ignored"], [])
 
     def test_configured_selection_ignores_changed_files(self):
         plan = build_plan(
@@ -798,19 +773,21 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn("inference", plan["selected_logical_groups"])
         self.assertEqual(plan["plan_status"], "ready")
 
-    def test_nightly_reports_unwired_planned_groups(self):
+    def test_nightly_reports_not_onboarded_groups(self):
         plan = build_plan([], selection="configured", event="schedule", platforms=["cuda"])
         expected = sorted(
-            name for name, group in self.catalog.groups.items() if group.status == "planned"
+            name
+            for name, group in self.catalog.groups.items()
+            if all(routing.group_fully_ignored(group, p) for p in self.platforms.values())
         )
-        self.assertEqual(plan["unwired_planned_groups"], expected)
-        self.assertEqual(len(plan["unwired_planned_groups"]), 9)
+        self.assertEqual(plan["not_onboarded_groups"], expected)
+        self.assertEqual(len(plan["not_onboarded_groups"]), 9)
 
     def test_nightly_plan_status_ready_with_partial_catalog(self):
         plan = build_plan([], selection="configured", event="schedule", platforms=["cuda"])
         self.assertEqual(plan["plan_status"], "ready")
         self.assertEqual(plan["catalog_completeness"], "partial")
-        self.assertTrue(plan["unwired_planned_groups"])
+        self.assertTrue(plan["not_onboarded_groups"])
 
     def test_nightly_selected_groups_include_all_configured_groups(self):
         plan = build_plan(
@@ -878,8 +855,12 @@ class SelectionTests(unittest.TestCase):
             execution_names(plan, "cuda"), set(platform_plan(plan, "cuda")["configured_groups"])
         )
         self.assertEqual(
-            set(plan["global_groups"]["planned"]),
-            {name for name, group in self.catalog.groups.items() if group.status == "planned"},
+            set(plan["global_groups"]["not_onboarded"]),
+            {
+                name
+                for name, group in self.catalog.groups.items()
+                if all(routing.group_fully_ignored(group, p) for p in self.platforms.values())
+            },
         )
 
     def test_rename_considers_old_and_new_paths(self):
@@ -897,7 +878,7 @@ class SelectionTests(unittest.TestCase):
             group["name"]: group for group in platform_plan(plan, "ascend")["selected_groups"]
         }
         self.assertEqual(groups["plugin"]["execution_group"], "core")
-        self.assertEqual(platform_plan(plan, "ascend")["unsupported"], [])
+        self.assertEqual(platform_plan(plan, "ascend")["ignored"], [])
 
     def test_level_two_adds_models(self):
         plan = build_plan(
@@ -912,12 +893,11 @@ class MaterializationTests(unittest.TestCase):
         cls.catalog = load_catalog()
         cls.platforms = load_platforms()
 
-    def test_platform_without_transformer_reports_unsupported(self):
+    def test_platform_without_transformer_reports_ignored(self):
         plan = build_plan(["megatron/core/transformer/attention.py"], platforms=["ascend"])
         self.assertEqual(selected_names(plan, "ascend"), ["core", "models"])
         self.assertEqual(
-            [group["name"] for group in platform_plan(plan, "ascend")["unsupported"]],
-            ["transformer"],
+            [group["name"] for group in platform_plan(plan, "ascend")["ignored"]], ["transformer"]
         )
 
     def test_hygon_missing_groups_are_reported(self):
@@ -925,55 +905,61 @@ class MaterializationTests(unittest.TestCase):
             ["megatron/core/distributed/param_and_grad_buffer.py"], platforms=["hygon"]
         )
         self.assertEqual(
-            [group["name"] for group in platform_plan(plan, "hygon")["unsupported"]],
-            ["distributed"],
+            [group["name"] for group in platform_plan(plan, "hygon")["ignored"]], ["distributed"]
         )
         self.assertIn("pipeline_parallel", selected_names(plan, "hygon"))
 
-    def test_required_planned_group_is_blocked(self):
-        groups = dict(self.catalog.groups)
-        groups["core"] = dataclasses.replace(
-            groups["core"], status="planned", reason="not wired yet"
-        )
-        catalog = dataclasses.replace(self.catalog, groups=groups)
+    def test_required_group_fully_ignored_is_blocked(self):
+        core = self.catalog.groups["core"]
+        platforms = {
+            name: dataclasses.replace(
+                platform, ignored_tests=platform.ignored_tests + core.test_targets
+            )
+            for name, platform in self.platforms.items()
+        }
         plan = build_plan(
-            ["megatron/core/models/gpt/gpt_model.py"], platforms=["cuda"], catalog=catalog
+            ["megatron/core/models/gpt/gpt_model.py"], platforms=["cuda"], units=platforms
         )
         blocked = [group["name"] for group in platform_plan(plan, "cuda")["blocked"]]
         self.assertIn("core", blocked)
 
-    def test_required_group_declared_unsupported_is_blocked(self):
+    def test_required_group_declared_fully_ignored_is_blocked(self):
+        core = self.catalog.groups["core"]
         unit = routing.PlatformUnit(
             name="temp",
             path=pathlib.Path("temp.yml"),
             data={},
             device_types=("dev",),
             nproc_per_node=8,
-            unsupported_groups={"core": "core is unavailable on this test platform"},
+            ignored_tests=core.test_targets,
         )
         plan = build_plan(
             ["megatron/core/models/gpt/gpt_model.py"], platforms=["temp"], units={"temp": unit}
         )
         platform = platform_plan(plan, "temp")
         self.assertEqual([group["name"] for group in platform["blocked"]], ["core"])
-        self.assertEqual([group["name"] for group in platform["unsupported"]], [])
+        self.assertEqual([group["name"] for group in platform["ignored"]], [])
         self.assertIn("models", selected_names(plan, "temp"))
         self.assertNotIn("core", selected_names(plan, "temp"))
 
-    def test_platform_partial_unsupported_keeps_alias_execution(self):
+    def test_platform_partial_ignore_keeps_alias_execution(self):
+        plugin = self.catalog.groups["plugin"]
         unit = routing.PlatformUnit(
             name="temp",
             path=pathlib.Path("temp.yml"),
             data={},
             device_types=("dev",),
             nproc_per_node=8,
-            unsupported_groups={"plugin": "plugin tests are not run on this platform"},
+            ignored_tests=plugin.test_targets,
         )
+        # A second platform that runs plugin keeps it onboarded globally, so the
+        # temp platform's local opt-out stays a local opt-out (no fallback).
+        units = {"temp": unit, "cuda": load_platforms()["cuda"]}
         plan = build_plan(
-            ["megatron/plugin/Ascend/ascend_plugin.py"], platforms=["temp"], units={"temp": unit}
+            ["megatron/plugin/Ascend/ascend_plugin.py"], platforms=["temp"], units=units
         )
         platform = platform_plan(plan, "temp")
-        self.assertEqual([group["name"] for group in platform["unsupported"]], ["plugin"])
+        self.assertEqual([group["name"] for group in platform["ignored"]], ["plugin"])
         self.assertEqual(selected_names(plan, "temp"), ["core"])
         self.assertEqual(platform["blocked"], [])
 
@@ -981,43 +967,56 @@ class MaterializationTests(unittest.TestCase):
         resolved = resolver.resolve(self.catalog, unit, ["core"])
         self.assertEqual(resolved, [{"name": "core", "path": "tests/unit_tests/test_*.py"}])
 
-    def test_planned_fallback_skips_platform_unsupported_groups(self):
+    def test_fallback_skips_platform_ignored_groups(self):
         plan = build_plan(["megatron/core/inference/engine.py"], platforms=["musa"])
         platform = platform_plan(plan, "musa")
         selected = execution_names(plan, "musa")
         self.assertNotIn("plugin", selected)
-        self.assertEqual(
-            selected, (set(platform["configured_groups"]) - PR_EXCLUDED) | {"planned-inference"}
-        )
+        self.assertEqual(selected, set(platform["configured_groups"]) - PR_EXCLUDED)
         self.assertNotIn("plugin", [group["name"] for group in platform["selected_groups"]])
 
-    def test_planned_fallback_records_excluded_groups(self):
+    def test_fallback_records_excluded_groups(self):
         plan = build_plan(["megatron/core/inference/engine.py"], platforms=["musa"])
         platform = platform_plan(plan, "musa")
         excluded = {group["name"]: group for group in platform["fallback_excluded"]}
         self.assertEqual(
-            sorted(excluded), ["a2a_overlap", "extensions", "optimizer", "plugin", "transformer"]
+            sorted(excluded),
+            [
+                "a2a_overlap",
+                "dsa_kernel",
+                "elastification",
+                "export",
+                "extensions",
+                "inference",
+                "optimizer",
+                "plugin",
+                "resharding",
+                "rl",
+                "ssm",
+                "tools",
+                "training",
+                "transformer",
+            ],
         )
-        self.assertEqual(excluded["plugin"]["status"], "unsupported")
+        self.assertEqual(excluded["plugin"]["status"], "ignored")
         self.assertEqual(excluded["plugin"]["platform"], "musa")
-        self.assertIn("MUSA smoke", excluded["plugin"]["reason"])
-        self.assertIn("CUDA", excluded["transformer"]["reason"])
+        self.assertIn("ignored_tests", excluded["plugin"]["reason"])
+        self.assertIn("megatron/plugin/tests/", excluded["plugin"]["reason"])
         self.assertEqual(plan["plan_status"], "partial")
         with tempfile.TemporaryDirectory() as directory:
             summary = pathlib.Path(directory) / "summary.md"
             planner.write_summary(summary, plan)
             text = summary.read_text()
         self.assertIn("**Fallback excluded groups:**", text)
-        self.assertIn("`musa/plugin`: status `unsupported`", text)
-        self.assertIn("`musa/transformer`: status `unsupported`", text)
+        self.assertIn("`musa/plugin`: status `ignored`", text)
+        self.assertIn("`musa/transformer`: status `ignored`", text)
 
-    def test_planned_group_expands_to_every_executable_group(self):
+    def test_fallback_expands_to_every_executable_group(self):
         plan = build_plan(["megatron/core/inference/engine.py"], platforms=["cuda"])
         platform = platform_plan(plan, "cuda")
-        self.assertEqual([group["name"] for group in platform["planned"]], ["inference"])
+        self.assertEqual([group["name"] for group in platform["ignored"]], ["inference"])
         self.assertEqual(
-            execution_names(plan, "cuda"),
-            (set(platform["configured_groups"]) - PR_EXCLUDED) | {"planned-inference"},
+            execution_names(plan, "cuda"), set(platform["configured_groups"]) - PR_EXCLUDED
         )
         self.assertTrue(
             all(
@@ -1091,7 +1090,7 @@ class MaterializationTests(unittest.TestCase):
             platforms=["cuda"],
         )
         for platform in plan["platforms"]:
-            for bucket in ("selected_groups", "planned", "unsupported", "unresolved", "blocked"):
+            for bucket in ("selected_groups", "ignored", "unresolved", "blocked"):
                 names = [group["name"] for group in platform[bucket]]
                 self.assertEqual(names, sorted(names))
 
@@ -1262,11 +1261,13 @@ class PlannerCliTests(unittest.TestCase):
             self.assertTrue(plan["gate_policy"]["allow_catalog_partial"])
             self.assertEqual(plan["plan_status"], "ready")
             self.assertEqual(plan["catalog_completeness"], "partial")
-            self.assertEqual(len(plan["unwired_planned_groups"]), 9)
+            self.assertEqual(len(plan["not_onboarded_groups"]), 9)
             text = summary.read_text()
             self.assertIn("Configured matrix: complete", text)
             self.assertIn("Logical catalog completeness: partial", text)
-            self.assertIn("Planned catalog groups are not part of the configured matrix", text)
+            self.assertIn(
+                "Groups not onboarded on any platform are ignored in every platform config", text
+            )
             self.assertNotIn("not proof of a complete logical-group regression", text)
             captured = github_output.read_text()
             self.assertIn("plan_status=ready", captured)

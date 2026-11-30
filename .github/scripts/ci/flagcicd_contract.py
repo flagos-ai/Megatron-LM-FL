@@ -104,8 +104,6 @@ def load_project(path: pathlib.Path) -> tuple[dict[str, Any], str]:
             {
                 "name",
                 "description",
-                "status",
-                "reason",
                 "paths",
                 "test_targets",
                 "depends_on",
@@ -118,11 +116,6 @@ def load_project(path: pathlib.Path) -> tuple[dict[str, Any], str]:
         if name in names:
             raise ContractError(f"duplicate test group: {name}")
         names.add(name)
-        status = group.get("status", "active")
-        if status not in {"active", "planned", "unsupported"}:
-            raise ContractError(f"invalid status for test group {name}: {status!r}")
-        if status != "active" and not str(group.get("reason", "")).strip():
-            raise ContractError(f"test group {name} needs a reason for status {status}")
         if not isinstance(group.get("paths"), list):
             raise ContractError(f"test group {name} paths must be a list")
         if not isinstance(group.get("test_targets"), list) or not group["test_targets"]:

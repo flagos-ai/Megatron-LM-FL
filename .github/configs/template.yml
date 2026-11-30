@@ -38,7 +38,54 @@ test_matrix:
   unit:
     nproc_per_node: 8
     pytest_extra_args: []
-    ignored_tests: []
+    # Unified ignore list for unit tests: the only opt-out channel. Entries are
+    # files, directories, or node IDs; directories ignore every test below them
+    # and node IDs deselect a single case. A group-level opt-out lists the
+    # group's whole test_targets - delete those entries to re-enable the group
+    # on this platform.
+    ignored_tests:
+      # [not onboarded: inference] Inference tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/inference/
+
+      # [not onboarded: rl] RL tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/rl/
+
+      # [not onboarded: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/training/
+
+      # [not onboarded: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/ssm/
+
+      # [not onboarded: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/resharding/
+
+      # [not onboarded: export] Model-export tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/export/
+
+      # [not onboarded: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/elastification/
+
+      # [not onboarded: tools] CPU-only tools tests are not onboarded or validated in this CI runtime yet.
+      # The group is active in the catalog; this platform ignores its whole
+      # scope. Re-enable: delete the entry below after adding coverage.
+      - tests/unit_tests/tools/
+
+      # Add platform-specific test files, directories, or node IDs below.
+      - tests/unit_tests/path/to/ignored_test.py
     # Source directories excluded from this platform's reported coverage.
     coverage_omit: []
 
