@@ -7,6 +7,7 @@ import copy
 import pathlib
 import unittest
 
+import flagcicd_contract
 import flagcicd_gate
 import generate_test_plan
 
@@ -147,6 +148,29 @@ class GateTests(unittest.TestCase):
             matrix=generate_test_plan.execution_matrix(plan),
         )
         self.assertTrue(any("blocked plans" in error for error in errors))
+
+    def test_partial_status_cannot_waive_a_direct_ignored_group(self) -> None:
+        plan = copy.deepcopy(self.plan)
+        plan["plan_status"] = "partial"
+        plan["direct_groups"] = ["inference"]
+        # Even a legacy advisory gap must fail the execution gate.
+        plan["direct_gaps"] = [{"group": "inference", "status": "ignored"}]
+        policy = {"required_plan_status": ["ready", "partial"], "allow_catalog_partial": True}
+        plan["gate_policy"] = policy
+        for gaps in (plan["direct_gaps"], []):
+            with self.subTest(gaps=gaps):
+                plan["direct_gaps"] = gaps
+                plan["plan_hash"] = flagcicd_contract.plan_hash(plan)
+                errors = flagcicd_gate.verify_plan(
+                    plan,
+                    expected_hash=plan["plan_hash"],
+                    expected_groups=plan["expected_unit_groups"],
+                    required_statuses=policy["required_plan_status"],
+                    allow_catalog_partial=True,
+                )
+                self.assertEqual(
+                    errors, ["directly affected groups have no selected executor: inference"]
+                )
 
     def test_matrix_rejects_duplicates_and_malformed_entries(self) -> None:
         plan = copy.deepcopy(self.plan)

@@ -105,6 +105,18 @@ def verify_plan(
     allowed = _statuses(required_statuses)
     if plan.get("plan_status") == "blocked":
         errors.append("blocked plans cannot be accepted by the execution gate")
+    covered = {
+        group["name"]
+        for platform in plan.get("platforms", [])
+        for group in platform.get("selected_groups", [])
+        if group.get("execution_group")
+    }
+    uncovered = sorted(
+        (set(plan.get("direct_groups", [])) - covered)
+        | {gap["group"] for gap in plan.get("direct_gaps", [])}
+    )
+    if uncovered:
+        errors.append("directly affected groups have no selected executor: " + ", ".join(uncovered))
     if plan.get("schema_version") != flagcicd_contract.PLAN_SCHEMA:
         errors.append("unsupported plan schema")
     if flagcicd_contract.plan_hash(plan) != plan.get("plan_hash"):

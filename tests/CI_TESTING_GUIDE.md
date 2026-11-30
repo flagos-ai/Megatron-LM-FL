@@ -228,11 +228,11 @@ platform. The common directory mapping is:
 
 Other directories under `tests/unit_tests/` have logical groups in the routing
 catalog but are not onboarded on any platform yet. Each platform lists their whole
-`test_targets` in `ignored_tests` with a `# [not onboarded: ...]` comment; a
-change that directly matches one of them reports an advisory coverage gap while
-the platform falls back to every group it can execute. When such a group is
-reached only through a shared-path fallback, the same expansion happens and the
-rest is recorded under `fallback_excluded`.
+`test_targets` in `ignored_tests` with a `# [not onboarded: ...]` comment. A direct
+source or test change blocks the plan if no selected platform can execute that
+group. No hardware matrix is emitted, and ignored groups do not widen selection.
+Re-enable the affected scope on at least one selected platform to validate the
+change. Shared infrastructure changes still select all executable groups.
 
 The catalog remains authoritative. A platform that cannot execute a group lists
 the group's whole `test_targets` in `ignored_tests` with a reason comment; it
@@ -308,7 +308,8 @@ A platform runs every group except the ones whose whole `test_targets` it lists
 in `ignored_tests`; the entries remove that logical group's scope from the
 execution group that would otherwise collect them. Opting out of an alias
 target stops its aliases too. A group fully ignored on every platform is
-reported as `not_onboarded_groups` and does not block the plan.
+reported as `not_onboarded_groups`. This inventory alone does not block the plan,
+but a direct change to that group requires an executor on a selected platform.
 
 `.github/scripts/ci/generate_test_plan.py` runs in the `generate-matrix` job. It
 combines the catalog, the platform router, and the selected platform configs,
@@ -326,7 +327,7 @@ Routing rules:
   conflict and also blocks the plan. Catalog paths must be disjoint; the
   validator rejects any tracked path owned by multiple logical groups.
 - A blocked plan's platform table is labeled diagnostic only. Its rows describe
-  how the fallback would materialize and are not executed.
+  the selected scope and are not executed.
 - Required groups are resolved through `execution_group` aliases. For example, a
   level requiring `plugin` is satisfied when the platform provides `core`, and
   fails when the alias target is missing or fully ignored.
@@ -355,12 +356,12 @@ Routing rules:
   the ignored bucket), or is reported as unresolved. An unresolved required
   group blocks the plan; any other unresolved group makes it `partial`. A
   selected group is never silently skipped.
-- A directly affected group that no selected platform executes blocks the plan
-  unless it is not onboarded anywhere (fully ignored on every platform), in
-  which case the gap is advisory.
-- A selected group that is not onboarded anywhere does not execute. The
-  platform runs every group it can execute, so a known gap cannot narrow
-  coverage; excluded groups are reported in `fallback_excluded`.
+- A directly affected group that no selected platform executes blocks the plan,
+  including groups fully ignored everywhere. Mixed PRs that also change shared
+  infrastructure cannot waive this check. The final evidence gate independently
+  verifies direct-group coverage, even for plans labeled `partial`.
+- Platform ignores do not expand selection. Fully ignored groups are recorded
+  in `ignored`; `fallback_excluded` is retained as an empty schema-v1 field.
 - A missing required group, or a required group that is fully ignored on the
   platform, blocks the plan. A non-required unresolved group makes the plan
   `partial`. A platform with no executable groups blocks the plan.

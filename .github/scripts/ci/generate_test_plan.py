@@ -11,12 +11,11 @@ PRs use affected selection from the diff. Scheduled nightly runs use configured
 selection: every logical group each enabled platform can execute, with the diff
 ignored. Groups no platform has onboarded (fully ignored everywhere) are
 reported separately and do not enter the configured matrix. Selected groups
-are materialized against each platform: executable groups execute, groups
-whose whole scope the platform ignores are reported, and an ignored group
-selected by `all` or an affected fallback expands the platform to every group
-it can execute. A blocked required group or route conflict
-fails the plan; a non-required unresolved group marks it partial. The plan is
-stable for identical source/base SHAs, configs, and changed files.
+are materialized against each platform: executable groups execute and groups
+whose whole scope the platform ignores are reported without widening selection.
+A directly affected group with no selected executor, a blocked required group,
+or a route conflict fails the plan; a non-required unresolved group marks it
+partial. The plan is stable for identical source/base SHAs, configs, and changed files.
 """
 
 from __future__ import annotations
@@ -120,9 +119,8 @@ def _direct_gaps(
             continue
         group = catalog.groups[name]
         details = [_group_detail(platform, name) for platform in platform_plans]
-        # A group not onboarded on any platform anywhere is advisory, like the
-        # old planned gaps. A group some platform could run but none of the
-        # selected ones execute stays a blocking coverage gap.
+        # Keep the reason for the gap separate from its gating consequence:
+        # even a group ignored everywhere must have an executor for a direct change.
         status = "ignored" if name in not_onboarded else "unresolved"
         gaps.append(
             {
@@ -140,11 +138,10 @@ def _plan_status(
     group_selection: dict[str, Any],
     platform_plans: list[dict[str, Any]],
     direct_gaps: list[dict[str, Any]],
+    not_onboarded: frozenset[str],
 ) -> str:
     blocking = bool(
-        any(gap["status"] != "ignored" for gap in direct_gaps)
-        or group_selection["route_conflicts"]
-        or group_selection["unmapped_paths"]
+        direct_gaps or group_selection["route_conflicts"] or group_selection["unmapped_paths"]
     )
     if not group_selection["documentation_only"]:
         if not platform_plans:
@@ -158,6 +155,7 @@ def _plan_status(
     partial = bool(
         group_selection["fallback"]
         or direct_gaps
+        or (set(group_selection["selected"]) & not_onboarded)
         or any(
             platform["unresolved"] or platform["fallback_excluded"] for platform in platform_plans
         )
@@ -203,11 +201,10 @@ def build_plan(
 
     # Groups not onboarded anywhere stay out of the default selection the way
     # the old planned-status groups did: only a direct hit, a required group,
-    # or a full shared-path fallback keeps them selected (so the gap
-    # machinery, the blocked reporting, and the conservative fallback still
-    # fire), while impact expansion, dependency closure, and configured or
-    # requested matrices skip them. Selection `all` is diagnostic and keeps
-    # everything.
+    # or a full shared-path fallback keeps them selected. Direct coverage gaps
+    # block the plan without expanding unrelated groups, while impact expansion,
+    # dependency closure, and configured or requested matrices skip them.
+    # Selection `all` is diagnostic and keeps everything.
     if selection != "all" and not group_selection["fallback"] and not_onboarded:
         keep = set(group_selection["direct_groups"]) | set(group_selection["required"])
         selected = (set(group_selection["selected"]) - not_onboarded) | (keep & not_onboarded)
@@ -222,13 +219,7 @@ def build_plan(
             platform = platform_units[name]
             configured = unit_group_routing.execution_groups(catalog, platform)
             materialized = unit_group_routing.materialize_groups(
-                catalog,
-                platform,
-                group_selection["selected"],
-                group_selection["reasons"],
-                required,
-                group_selection["stage_excluded"],
-                not_onboarded,
+                catalog, platform, group_selection["selected"], group_selection["reasons"], required
             )
             platform_plans.append(
                 {
@@ -259,7 +250,10 @@ def build_plan(
     catalog_completeness = "partial" if not_onboarded_groups else "full"
     direct_gaps = _direct_gaps(catalog, direct_groups, platform_plans, not_onboarded)
     plan_status = _plan_status(
-        group_selection=group_selection, platform_plans=platform_plans, direct_gaps=direct_gaps
+        group_selection=group_selection,
+        platform_plans=platform_plans,
+        direct_gaps=direct_gaps,
+        not_onboarded=not_onboarded,
     )
     scope = {
         "affected": "affected_matrix",
@@ -446,8 +440,9 @@ def write_summary(path: pathlib.Path, plan: dict[str, Any]) -> None:
                 [
                     "",
                     "Directly affected groups are fully ignored on every platform "
-                    "(not onboarded). Existing configured tests continue; these "
-                    "coverage gaps are advisory and do not fail CI.",
+                    "(not onboarded). This coverage gap blocks the plan. Re-enable "
+                    "the affected scope on at least one selected platform before retrying; "
+                    "running unrelated groups cannot validate the change.",
                     "",
                 ]
             )
@@ -476,8 +471,8 @@ def write_summary(path: pathlib.Path, plan: dict[str, Any]) -> None:
         if plan_blocked:
             lines.extend(
                 [
-                    "**Diagnostic fallback materialization (not executed):** the table "
-                    "below only shows how the fallback would materialize if the blocking "
+                    "**Diagnostic selection (not executed):** the table "
+                    "below only shows the selected scope if the blocking "
                     "issue were resolved.",
                     "",
                 ]
@@ -530,15 +525,15 @@ def write_summary(path: pathlib.Path, plan: dict[str, Any]) -> None:
                 f"{_escape(unresolved)} | {_escape(blocked_groups)} | {reduction} |"
             )
         reasons_heading = (
-            "Diagnostic fallback reasons (not executed):"
+            "Diagnostic selection reasons (not executed):"
             if plan_blocked
             else "Selected executable group reasons:"
         )
         lines.extend(
             [
                 "",
-                "Fully ignored groups are not executed. Selecting one expands the "
-                "platform to every group it can execute.",
+                "Fully ignored groups are not executed and do not expand the selection. "
+                "A direct change without an executor blocks the plan.",
                 "",
                 reasons_heading,
                 "",
@@ -694,12 +689,9 @@ def main() -> int:
         else:
             labels = generate_matrix.event_labels() if args.event_name == "pull_request" else []
             platforms, _ = generate_matrix.select_platforms(rules, changed, args.event_name, labels)
-        # Load every enabled platform, not just the selected ones: the
-        # not-onboarded computation must reflect the whole fleet, so selecting
-        # a subset of platforms can never reclassify a group that another
-        # platform executes as "not onboarded anywhere" and soften a blocked
-        # plan into an advisory gap. The execution matrix below is still
-        # generated only for the selected platforms.
+        # Compute the not-onboarded inventory over every enabled platform.
+        # Narrowing a request must not redefine fleet-wide onboarding state.
+        # Execution and direct-coverage checks still use the selected platforms.
         platform_units = {
             name: unit_group_routing.load_platform(configs_dir / f"{name}.yml")
             for name in sorted(rules)

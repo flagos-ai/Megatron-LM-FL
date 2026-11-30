@@ -67,8 +67,8 @@ execute, with the diff ignored. `selection=all` remains a diagnostic scope over
 the entire logical catalog. The plan also records `scope`
 (`affected_matrix`, `configured_matrix`, or `all_catalog`), `direct_groups`
 (logical groups matched directly by a changed path), `direct_gaps` (direct groups
-no selected platform actually executes), `fallback_excluded` (groups a
-not-onboarded fallback could not run), and a `plan_status` of `ready`, `partial`,
+no selected platform actually executes), `fallback_excluded` (an empty field
+retained for schema-v1 compatibility), and a `plan_status` of `ready`, `partial`,
 or `blocked`:
 
 - `ready`: the selected execution scope is complete and no required group is
@@ -89,10 +89,11 @@ not-onboarded groups separately.
 
 The project gate policy is stage-specific. The PR stage accepts `ready` and
 `partial` plans because a known shared path intentionally expands to the full
-executable matrix. Directly affected groups that are not onboarded anywhere are
-advisory: their coverage gaps are reported while configured tests run. Unknown
-paths, route conflicts, execution gaps a selected platform could have covered,
-and required gaps remain `blocked` and cannot pass. Branch, nightly, and manual
+executable matrix. Every directly affected group needs an executor on at least
+one selected platform, including groups currently ignored everywhere. Without
+one the plan is `blocked`: no hardware matrix is emitted, and running unrelated
+groups cannot satisfy the missing coverage. Unknown paths, route conflicts,
+and required gaps also block the plan. Branch, nightly, and manual
 stages currently require `ready`.
 The `/ci run` and manual requested entrypoint uses the same planner and the same
 evidence gate; its report job downloads the requested plan and platform
@@ -105,10 +106,11 @@ single-device/distributed acceptance pipelines. Both use the platform's actual
 runtime configuration. Add them only with executable adapters and gate evidence.
 
 Groups not onboarded on any platform (their whole `test_targets` ignored by
-every platform) are reported as `not_onboarded_groups`. A change that directly
-matches one reports an advisory coverage gap while the platform falls back to
-every group it can execute; a change that reaches one only through a shared
-fallback expands the same way and records the rest under `fallback_excluded`.
+every platform) are reported as `not_onboarded_groups`. This catalog inventory
+does not block configured/nightly runs or changes to other groups. A change
+that directly matches one blocks until at least one selected platform can run
+it. Platform ignores never expand selection; shared infrastructure still
+selects the full executable matrix through the normal shared-path routing.
 Onboarding is a three-step platform-file action, and the steps must stay in
 sync: delete the group's ignore entries on every platform that will run it,
 delete the group's source paths from `coverage.omit` in
@@ -124,10 +126,9 @@ before they come back.
 
 Blocking conditions:
 
-- A directly affected group has no execution coverage on any selected platform
-  while some platform could run it. Groups not onboarded anywhere do not block:
-  existing groups run as a fallback, and the unexecuted group remains visible
-  as an advisory gap.
+- A directly affected group has no execution coverage on any selected platform,
+  including when every platform ignores it. Re-enable the affected scope on a
+  selected platform before retrying; other groups are not a coverage substitute.
 - A changed path is unknown or matches more than one logical group (route
   conflict). Unknown paths still produce a diagnostic full fallback plan, but
   the plan is `blocked` and the fallback is not executed until catalog
@@ -146,10 +147,11 @@ onboarded groups on selected platforms. Test-runner and functional-test paths ar
 known shared unit-test infrastructure; platform watch rules still determine
 which platforms run their functional cases.
 
-A group not onboarded anywhere that is selected by `all` or by an affected
-fallback is not executed. The platform instead runs every group it can execute,
-so a known gap cannot narrow coverage; groups it cannot run are listed under
-`fallback_excluded`.
+A group not onboarded anywhere that is selected by `all` or shared-path fallback
+is recorded in `ignored` and is not executed. This does not itself add unrelated
+groups. Direct gaps remain blocking even when the same PR also changes shared
+infrastructure. The execution gate independently checks direct-group coverage,
+so a `partial` label cannot waive a missing executor.
 
 Plan identity is carried end to end: `ci.yml` exports `plan_hash` and
 `expected_unit_groups`, `_platform_pipeline.yml` and `all_tests_common.yml`

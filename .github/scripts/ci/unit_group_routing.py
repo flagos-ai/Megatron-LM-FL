@@ -677,25 +677,18 @@ def materialize_groups(
     selected: set[str],
     reasons: dict[str, list[dict[str, str]]],
     required: set[str],
-    stage_excluded: Iterable[str] = (),
-    not_onboarded: frozenset[str] = frozenset(),
 ) -> dict[str, list[dict[str, Any]]]:
     """Split logical groups into executable, ignored, unresolved, and blocked.
 
-    A selected group that is not onboarded on any platform means no platform
-    can run the change's directly affected tests. In that case the platform
-    conservatively executes every group it can run, so the plan never narrows
-    coverage around a known gap. A group fully ignored only on this platform
-    (but runnable elsewhere) is reported in the ignored bucket without
-    expanding the plan.
+    Selection, including shared-path fallback, is determined by select_groups.
+    Platform opt-outs never widen it. The planner blocks direct changes without
+    an executor while unrelated catalog gaps remain advisory.
     """
-    stage_excluded = frozenset(stage_excluded)
     executable_groups = execution_groups(catalog, platform)
     executable: list[dict[str, Any]] = []
     ignored: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
-    fallback_excluded: list[dict[str, Any]] = []
 
     def opt_out_reason(group: Group) -> str:
         return "all test targets are in this platform's ignored_tests: " + ", ".join(
@@ -713,9 +706,6 @@ def materialize_groups(
             "reasons": reasons.get(name, []),
         }
 
-    def exclusion(name: str, status: str, reason: str) -> dict[str, Any]:
-        return {"name": name, "platform": platform.name, "status": status, "reason": reason}
-
     for name in sorted(selected):
         group = catalog.groups[name]
         effective = group.execution_group or name
@@ -731,47 +721,13 @@ def materialize_groups(
         else:
             unresolved.append(entry_for(name, group))
 
-    selected_not_onboarded = sorted(set(selected) & set(not_onboarded))
-    if selected_not_onboarded:
-        reason = "selected group is not onboarded on any platform: " + ", ".join(
-            selected_not_onboarded
-        )
-        executable = []
-        for name, group in sorted(catalog.groups.items()):
-            if name in stage_excluded:
-                continue
-            effective = group.execution_group or name
-            if group_fully_ignored(group, platform):
-                detail = opt_out_reason(group)
-                if name in required:
-                    fallback_excluded.append(
-                        exclusion(name, "blocked", f"required group is fully ignored: {detail}")
-                    )
-                else:
-                    fallback_excluded.append(exclusion(name, "ignored", detail))
-                continue
-            if effective not in executable_groups:
-                if name in required:
-                    fallback_excluded.append(
-                        exclusion(
-                            name, "blocked", f"required group has no execution group: {effective}"
-                        )
-                    )
-                else:
-                    fallback_excluded.append(
-                        exclusion(name, "unresolved", f"no execution group mapping: {effective}")
-                    )
-                continue
-            executable.append(entry_for(name, group, effective))
-        for entry in executable:
-            entry["reasons"] = [{"type": "fallback", "reason": reason}]
-
     return {
         "selected_groups": executable,
         "ignored": ignored,
         "unresolved": unresolved,
         "blocked": blocked,
-        "fallback_excluded": fallback_excluded,
+        # Keep the schema-v1 field; platform exclusions are recorded above.
+        "fallback_excluded": [],
     }
 
 

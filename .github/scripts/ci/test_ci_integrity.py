@@ -79,10 +79,10 @@ class RoutingIntegrityTests(unittest.TestCase):
                 [("inference", "ignored")],
             )
 
-    def test_changed_not_onboarded_test_reports_gap_and_keeps_gate(self) -> None:
+    def test_changed_not_onboarded_test_blocks_gate(self) -> None:
         test_path = "tests/unit_tests/inference/test_common_inference_params.py"
         plan = build_plan([test_path], platforms=["cuda"])
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual(
             [(gap["group"], gap["status"]) for gap in plan["direct_gaps"]],
             [("inference", "ignored")],
@@ -95,17 +95,16 @@ class RoutingIntegrityTests(unittest.TestCase):
             "allow_catalog_partial": True,
         }
         plan["plan_hash"] = contract.plan_hash(plan)
-        self.assertEqual(
-            gate.verify_plan(
-                plan,
-                expected_hash=plan["plan_hash"],
-                expected_groups=plan["expected_unit_groups"],
-                required_statuses=["ready", "partial"],
-                allow_catalog_partial=True,
-                matrix=planner.execution_matrix(plan),
-            ),
-            [],
+        errors = gate.verify_plan(
+            plan,
+            expected_hash=plan["plan_hash"],
+            expected_groups=plan["expected_unit_groups"],
+            required_statuses=["ready", "partial"],
+            allow_catalog_partial=True,
+            matrix=planner.execution_matrix(plan),
         )
+        self.assertIn("blocked plans cannot be accepted by the execution gate", errors)
+        self.assertIn("directly affected groups have no selected executor: inference", errors)
         workflow = yaml.safe_load((ROOT / ".github/workflows/all_tests_common.yml").read_text())
         step = next(
             step

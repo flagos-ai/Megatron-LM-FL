@@ -484,7 +484,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selected_names(plan, "cuda"), ["core", "plugin"])
         self.assertEqual(execution_names(plan, "cuda"), {"core"})
 
-    def test_changed_not_onboarded_test_falls_back_and_reports_gap(self):
+    def test_changed_not_onboarded_test_blocks_without_widening(self):
         self.assertEqual(
             self.catalog.matches("tests/unit_tests/inference/test_common_inference_params.py"),
             "inference",
@@ -494,19 +494,73 @@ class SelectionTests(unittest.TestCase):
         )
         platform = platform_plan(plan, "cuda")
         self.assertEqual([group["name"] for group in platform["ignored"]], ["inference"])
-        # The platform falls back to its full executable set, so coverage never
-        # narrows around a group the platform cannot run.
-        self.assertEqual(
-            execution_names(plan, "cuda"), set(platform["configured_groups"]) - PR_EXCLUDED
-        )
+        self.assertEqual(plan["plan_status"], "blocked")
+        self.assertEqual(execution_names(plan, "cuda"), {"core", "models"})
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
         self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
     def test_deleted_not_onboarded_test_is_reported_without_execution(self):
         plan = build_plan(["tests/unit_tests/inference/test_deleted.py"], platforms=["cuda"])
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
         self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
+
+    def test_all_not_onboarded_groups_block_direct_source_and_new_test_changes(self):
+        catalog_plan = build_plan([], selection="configured", event="schedule")
+        for name in catalog_plan["not_onboarded_groups"]:
+            group = self.catalog.groups[name]
+            new_test = group.test_targets[0].rstrip("/") + "/test_new_feature.py"
+            paths = [new_test]
+            if group.paths:
+                source = group.paths[0]
+                paths.append(source + "review_probe.py" if source.endswith("/") else source)
+            for path in paths:
+                with self.subTest(group=name, path=path):
+                    plan = build_plan([path])
+                    self.assertEqual(plan["plan_status"], "blocked")
+                    self.assertIn(name, {gap["group"] for gap in plan["direct_gaps"]})
+                    self.assertFalse(plan["global_groups"]["fallback"])
+                    for platform in plan["platforms"]:
+                        self.assertNotIn(name, selected_names(plan, platform["name"]))
+                        self.assertFalse(
+                            any(
+                                reason["type"] == "fallback"
+                                for selected in platform["selected_groups"]
+                                for reason in selected["reasons"]
+                            )
+                        )
+
+    def test_onboarding_one_selected_platform_restores_direct_coverage(self):
+        units = load_platforms()
+        units["cuda"] = dataclasses.replace(
+            units["cuda"],
+            ignored_tests=tuple(
+                entry
+                for entry in units["cuda"].ignored_tests
+                if entry.rstrip("/") != "tests/unit_tests/inference"
+            ),
+        )
+        path = "tests/unit_tests/inference/test_common_inference_params.py"
+        plan = build_plan([path], platforms=["cuda", "ascend"], units=units)
+        self.assertEqual(plan["plan_status"], "ready")
+        self.assertEqual(plan["direct_gaps"], [])
+        self.assertIn("inference", execution_names(plan, "cuda"))
+        self.assertEqual(execution_names(plan, "ascend"), {"core", "models"})
+        self.assertNotIn("inference", plan["not_onboarded_groups"])
+        # A request limited to an ignored platform still cannot cover this change.
+        narrowed = build_plan([path], platforms=["ascend"], units=units)
+        self.assertEqual(narrowed["plan_status"], "blocked")
+
+    def test_mixed_direct_changes_keep_affected_scope_without_full_fallback(self):
+        path = "tests/unit_tests/fusions/test_bias_dropout_add.py"
+        baseline = build_plan([path], platforms=["cuda"])
+        plan = build_plan(
+            [path, "tests/unit_tests/inference/test_common_inference_params.py"], platforms=["cuda"]
+        )
+        self.assertEqual(plan["plan_status"], "blocked")
+        self.assertFalse(plan["global_groups"]["fallback"])
+        self.assertTrue(execution_names(baseline, "cuda") <= execution_names(plan, "cuda"))
+        self.assertNotIn("optimizer", execution_names(plan, "cuda"))
 
     def test_changed_not_onboarded_test_reports_platform_opt_out(self):
         units = load_platforms()
@@ -516,14 +570,11 @@ class SelectionTests(unittest.TestCase):
         )
         path = "tests/unit_tests/inference/test_common_inference_params.py"
         plan = build_plan([path], platforms=["cuda"], units=units)
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         platform = plan["platforms"][0]
         self.assertIn("inference", {group["name"] for group in platform["ignored"]})
-        self.assertEqual(
-            execution_names(plan, "cuda"),
-            set(routing.execution_groups(self.catalog, units["cuda"])) - PR_EXCLUDED,
-        )
-        # Every platform ignores inference, so the gap is advisory everywhere.
+        self.assertEqual(execution_names(plan, "cuda"), {"core", "models"})
+        # The ignore reason is retained, but it cannot waive direct coverage.
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
         self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
@@ -538,11 +589,11 @@ class SelectionTests(unittest.TestCase):
         platform = platform_plan(plan, "cuda")
         self.assertIn("dsa_kernel", {group["name"] for group in platform["ignored"]})
         self.assertNotIn("dsa_kernel", execution_names(plan, "cuda"))
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["dsa_kernel"])
         self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
 
-    def test_not_onboarded_groups_execute_for_mixed_pr_changes(self):
+    def test_shared_fallback_cannot_hide_direct_not_onboarded_changes(self):
         plan = build_plan(
             [
                 "tests/unit_tests/conftest.py",
@@ -552,7 +603,7 @@ class SelectionTests(unittest.TestCase):
                 "tests/unit_tests/plugin/dsa_kernel/test_fused_dsa.py",
             ]
         )
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["dsa_kernel"])
         self.assertEqual(plan["direct_gaps"][0]["status"], "ignored")
         self.assertEqual(plan["global_groups"]["unmapped_paths"], [])
@@ -573,11 +624,11 @@ class SelectionTests(unittest.TestCase):
             set(routing.execution_groups(self.catalog, load_platforms()["cuda"])) - PR_EXCLUDED,
         )
 
-    def test_planned_group_without_selected_executor_is_advisory(self):
+    def test_not_onboarded_group_without_selected_executor_is_blocked(self):
         plan = build_plan(
             ["tests/unit_tests/plugin/dsa_kernel/test_fused_dsa.py"], platforms=["musa"]
         )
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["dsa_kernel"])
 
     def test_shared_path_falls_back_to_every_group(self):
@@ -641,9 +692,9 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(plan["global_groups"]["fallback"])
         self.assertEqual(plan["direct_groups"], [])
 
-    def test_direct_not_onboarded_source_group_falls_back(self):
+    def test_direct_not_onboarded_source_group_blocks_without_widening(self):
         plan = build_plan(["megatron/core/inference/engine.py"], platforms=["cuda"])
-        self.assertEqual(plan["plan_status"], "partial")
+        self.assertEqual(plan["plan_status"], "blocked")
         self.assertEqual(plan["direct_groups"], ["inference"])
         self.assertEqual(plan["global_groups"]["direct_groups"], ["inference"])
         self.assertEqual([gap["group"] for gap in plan["direct_gaps"]], ["inference"])
@@ -655,11 +706,10 @@ class SelectionTests(unittest.TestCase):
             summary = pathlib.Path(directory) / "summary.md"
             planner.write_summary(summary, plan)
             text = summary.read_text()
-        self.assertNotIn("**Plan blocked:", text)
-        self.assertEqual(
-            execution_names(plan, "cuda"),
-            set(routing.execution_groups(self.catalog, load_platforms()["cuda"])) - PR_EXCLUDED,
-        )
+        self.assertIn("**Plan blocked:", text)
+        self.assertIn("This coverage gap blocks the plan", text)
+        self.assertNotIn("advisory and do not fail CI", text)
+        self.assertEqual(execution_names(plan, "cuda"), {"core", "models"})
 
     def test_training_source_keeps_shared_tests_and_scopes_msc_ignore(self):
         platforms = load_platforms()
@@ -673,8 +723,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(test_file, training_files)
         for name, platform in platforms.items():
             with self.subTest(platform=name):
-                # Training is not onboarded anywhere, so no platform resolves a
-                # training execution group; the platform falls back instead.
+                # Training has no executor, so the plan blocks without running it.
                 self.assertNotIn("training", execution_names(plan, name))
                 ignored = platform.data["test_matrix"]["unit"]["ignored_tests"]
                 self.assertNotIn(test_file, ignored)
@@ -707,7 +756,7 @@ class SelectionTests(unittest.TestCase):
                 text = summary.read_text()
                 self.assertEqual(plan["plan_status"], status)
                 self.assertEqual(
-                    "Diagnostic fallback reasons (not executed):" in text, status == "blocked"
+                    "Diagnostic selection reasons (not executed):" in text, status == "blocked"
                 )
                 self.assertEqual("Selected executable group reasons:" in text, status != "blocked")
 
@@ -738,7 +787,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertNotIn("flagcicd_cov", execution_names(plan, "cuda"))
                 self.assertNotIn("flagcicd_cov", plan["selected_logical_groups"])
                 self.assertNotIn("flagcicd_cov", plan["direct_groups"])
-                self.assertNotEqual(plan["plan_status"], "blocked")
+                self.assertEqual(plan["plan_status"] == "blocked", reason == "planned fallback")
                 self.assertEqual(plan["global_groups"]["unmapped_paths"], [])
 
     def test_nightly_uses_configured_selection(self):
@@ -968,17 +1017,17 @@ class MaterializationTests(unittest.TestCase):
         self.assertEqual(resolved, [{"name": "core", "path": "tests/unit_tests/test_*.py"}])
 
     def test_fallback_skips_platform_ignored_groups(self):
-        plan = build_plan(["megatron/core/inference/engine.py"], platforms=["musa"])
+        plan = build_plan([".github/workflows/ci.yml"], platforms=["musa"])
         platform = platform_plan(plan, "musa")
         selected = execution_names(plan, "musa")
         self.assertNotIn("plugin", selected)
         self.assertEqual(selected, set(platform["configured_groups"]) - PR_EXCLUDED)
         self.assertNotIn("plugin", [group["name"] for group in platform["selected_groups"]])
 
-    def test_fallback_records_excluded_groups(self):
-        plan = build_plan(["megatron/core/inference/engine.py"], platforms=["musa"])
+    def test_shared_fallback_reports_ignored_groups(self):
+        plan = build_plan([".github/workflows/ci.yml"], platforms=["musa"])
         platform = platform_plan(plan, "musa")
-        excluded = {group["name"]: group for group in platform["fallback_excluded"]}
+        excluded = {group["name"]: group for group in platform["ignored"]}
         self.assertEqual(
             sorted(excluded),
             [
@@ -998,8 +1047,7 @@ class MaterializationTests(unittest.TestCase):
                 "transformer",
             ],
         )
-        self.assertEqual(excluded["plugin"]["status"], "ignored")
-        self.assertEqual(excluded["plugin"]["platform"], "musa")
+        self.assertEqual(platform["fallback_excluded"], [])
         self.assertIn("ignored_tests", excluded["plugin"]["reason"])
         self.assertIn("megatron/plugin/tests/", excluded["plugin"]["reason"])
         self.assertEqual(plan["plan_status"], "partial")
@@ -1007,14 +1055,14 @@ class MaterializationTests(unittest.TestCase):
             summary = pathlib.Path(directory) / "summary.md"
             planner.write_summary(summary, plan)
             text = summary.read_text()
-        self.assertIn("**Fallback excluded groups:**", text)
-        self.assertIn("`musa/plugin`: status `ignored`", text)
-        self.assertIn("`musa/transformer`: status `ignored`", text)
+        self.assertIn("**Fully ignored groups:**", text)
+        self.assertIn("`musa/plugin`", text)
+        self.assertIn("`musa/transformer`", text)
 
     def test_fallback_expands_to_every_executable_group(self):
-        plan = build_plan(["megatron/core/inference/engine.py"], platforms=["cuda"])
+        plan = build_plan([".github/workflows/ci.yml"], platforms=["cuda"])
         platform = platform_plan(plan, "cuda")
-        self.assertEqual([group["name"] for group in platform["ignored"]], ["inference"])
+        self.assertIn("inference", {group["name"] for group in platform["ignored"]})
         self.assertEqual(
             execution_names(plan, "cuda"), set(platform["configured_groups"]) - PR_EXCLUDED
         )
@@ -1223,14 +1271,34 @@ class PlannerCliTests(unittest.TestCase):
             text = summary.read_text()
             self.assertIn("**Plan blocked: no unit matrix was emitted", text)
             self.assertIn("fallback plan was not executed", text)
-            self.assertIn("**Diagnostic fallback materialization (not executed):**", text)
-            self.assertIn("Diagnostic fallback reasons (not executed):", text)
+            self.assertIn("**Diagnostic selection (not executed):**", text)
+            self.assertIn("Diagnostic selection reasons (not executed):", text)
             self.assertIn("core/plugin coverage only", text)
             self.assertIn("not full Megatron unit-group coverage", text)
             captured = github_output.read_text()
             self.assertIn("plan_status=blocked", captured)
             self.assertNotIn("unit_matrix=", captured)
             self.assertNotIn("plan_hash=", captured)
+
+    def test_direct_ignored_changes_emit_no_hardware_matrix(self):
+        for changed in (
+            ["tests/unit_tests/inference/test_new_feature.py"],
+            ["megatron/core/inference/engine.py"],
+            [".github/workflows/ci.yml", "tests/unit_tests/inference/test_new_feature.py"],
+        ):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
+                result, output, summary, github_output = self.run_planner(directory, changed)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                plan = json.loads(output.read_text())
+                self.assertEqual(plan["plan_status"], "blocked")
+                captured = github_output.read_text()
+                self.assertIn("plan_status=blocked", captured)
+                self.assertNotIn("unit_matrix=", captured)
+                self.assertNotIn("plan_hash=", captured)
+                self.assertNotIn("expected_unit_groups=", captured)
+                text = summary.read_text()
+                self.assertIn("This coverage gap blocks the plan", text)
+                self.assertNotIn("advisory and do not fail CI", text)
 
     def test_partial_plan_emits_identity_and_matrix(self):
         with tempfile.TemporaryDirectory() as directory:
