@@ -93,7 +93,7 @@ snapshot. No automatic test retries are added.
 Coverage data is isolated per group. Coverage measures `megatron/plugin/*` and
 `megatron/core/*`; it is core/plugin coverage, not full unit-group coverage.
 The reported denominator leaves out `coverage.omit` in `.flagcicd/project.yaml`
-(plugin test code and sources owned by planned groups that no platform runs)
+(plugin test code and sources of groups not onboarded on any platform)
 plus the platform's `test_matrix.unit.coverage_omit` (other vendors' plugin
 directories). Triton kernel functions (`@triton.jit`, `@triton.autotune`,
 `@triton.heuristics`) are excluded from the report as well: their bodies are
@@ -139,9 +139,8 @@ workflow are:
 | `container_volumes` | Host-to-container mounts |
 | `container_options` | Runtime, device, shared-memory, and security options |
 | `device_types` | Device values used to expand the test matrix |
-| `test_matrix.unit.unsupported_groups` | Logical groups this runtime cannot execute, with a reason |
 | `test_matrix.unit.pytest_extra_args` | Additional pytest arguments |
-| `test_matrix.unit.ignored_tests` | Platform-specific file or node exclusions |
+| `test_matrix.unit.ignored_tests` | The only opt-out channel: files, directories, or node IDs excluded on this platform |
 | `test_matrix.functional.train` | Functional and benchmark cases |
 
 `device_types` drives both reusable workflow matrices. Some existing platform
@@ -193,13 +192,13 @@ The complete unit-test selection path is:
 
 ```text
 .flagcicd/project.yaml test_groups[].test_targets   # the only scope declaration
-  -> unsupported_groups in .github/configs/<platform>.yml   # the only opt-out
+  -> ignored_tests in .github/configs/<platform>.yml      # the only opt-out
     -> resolve_unit_groups.py builds the platform's execution groups
     -> all_tests_common.yml publishes the resolved groups
     -> unit_tests_common.yml creates one job per device
     -> run_unit_groups.py iterates the configured groups in that job
     -> CI_TEST_PATH=<resolved catalog paths>
-    -> run_ci_unit_tests.sh expands paths and platform exclusions
+    -> run_ci_unit_tests.sh expands paths and applies ignores
     -> torch.distributed.run starts CI_NPROC_PER_NODE processes
     -> every rank runs the same pytest selection
 ```
@@ -228,16 +227,17 @@ platform. The common directory mapping is:
 | `post_training/`, `tokenizers/`, `utils/` | `others` |
 
 Other directories under `tests/unit_tests/` have logical groups in the routing
-catalog but are not executed by any platform yet. They are marked
-`status: planned`; a change that directly matches one of them blocks the plan
-until the group is activated in the catalog. When a planned group is
-reached only through a shared-path fallback, the platform expands to every
-active group it can execute and records the rest under `fallback_excluded`.
+catalog but are not onboarded on any platform yet. Each platform lists their whole
+`test_targets` in `ignored_tests` with a `# [not onboarded: ...]` comment; a
+change that directly matches one of them reports an advisory coverage gap while
+the platform falls back to every group it can execute. When such a group is
+reached only through a shared-path fallback, the same expansion happens and the
+rest is recorded under `fallback_excluded`.
 
-The catalog remains authoritative. A platform that cannot execute a group
-declares it in `unsupported_groups` with a reason; it cannot narrow a path. A
-root glob such as `tests/unit_tests/test_*.py` also does not include tests in
-subdirectories.
+The catalog remains authoritative. A platform that cannot execute a group lists
+the group's whole `test_targets` in `ignored_tests` with a reason comment; it
+cannot narrow a path. A root glob such as `tests/unit_tests/test_*.py` also does
+not include tests in subdirectories.
 
 If a new top-level directory is not covered, add it to
 `.flagcicd/project.yaml`. That single edit makes it run on every platform; a
@@ -256,9 +256,13 @@ test_groups:            # .flagcicd/project.yaml: the only scope declaration
 ```yaml
 test_matrix:
   unit:
-    unsupported_groups:  # .github/configs/<platform>.yml: opt out only
-      optimizer: "vendor kernels are not onboarded on this runtime"
+    ignored_tests:        # .github/configs/<platform>.yml: opt out only
+      # [group opt-out: optimizer] vendor kernels are not onboarded on this runtime
+      - tests/unit_tests/optimizer/
 ```
+
+Onboarding is the reverse: delete the group's ignore entries on a platform and
+its tests start executing there in the same pull request.
 
 A catalog group's `paths` and `test_targets` may each contain multiple
 repository-relative entries; directories are collected recursively. The contract
@@ -269,8 +273,8 @@ scope cannot be duplicated again.
 Before submitting a new test:
 
 1. Check the owning group's `test_targets` in `.flagcicd/project.yaml`, then
-   confirm no platform lists the file in `ignored_tests` or the group in
-   `unsupported_groups`.
+   confirm no platform lists the file (or a parent directory of it) in
+   `ignored_tests`.
 2. Run `python3 -m pytest --collect-only <path>` in the platform container.
 3. Check that `test_matrix.unit.ignored_tests` does not exclude the file or
    node ID.
@@ -283,16 +287,15 @@ selects it. The group run is the final collection check.
 ### Logical groups and diff routing
 
 `.flagcicd/project.yaml` owns logical routing and is read directly. Each
-group declares `status: active|planned|unsupported`, `paths` (implementation
-code that triggers it) and `test_targets` (test code it runs), and may declare an
-`execution_group` alias (for example, `plugin` executes as `core`). An alias
-must target an existing active group, and required levels are checked through
-that effective execution group. A platform runs every active group except the
-ones it names in `unsupported_groups`; the entry removes that logical group's
-`test_targets` from the execution group that would otherwise collect them.
-Opting out of an alias target stops its aliases too. The validator fails only
-when every platform opts out of an active group, which keeps a group with no
-execution anywhere visible.
+group declares `paths` (implementation code that triggers it) and
+`test_targets` (test code it runs), and may declare an `execution_group` alias
+(for example, `plugin` executes as `core`). An alias must target an existing
+group, and required levels are checked through that effective execution group.
+A platform runs every group except the ones whose whole `test_targets` it lists
+in `ignored_tests`; the entries remove that logical group's scope from the
+execution group that would otherwise collect them. Opting out of an alias
+target stops its aliases too. A group fully ignored on every platform is
+reported as `not_onboarded_groups` and does not block the plan.
 
 `.github/scripts/ci/generate_test_plan.py` runs in the `generate-matrix` job. It
 combines the catalog, the platform router, and the selected platform configs,
@@ -313,17 +316,17 @@ Routing rules:
   how the fallback would materialize and are not executed.
 - Required groups are resolved through `execution_group` aliases. For example, a
   level requiring `plugin` is satisfied when the platform provides `core`, and
-  fails when the alias target is missing or the group is declared unsupported.
+  fails when the alias target is missing or fully ignored.
 - The plan records `plan_status=ready|partial|blocked`. `ready` means every
   selected platform executes every configured execution group with no required
   group missing. `partial` means the run relied on a shared/fallback selection,
-  a selected planned group, a non-required unresolved group, or a
-  fallback-excluded group. `selection=all` is a diagnostic full-catalog scope;
-  scheduled nightly runs use `selection=configured` and ignore the diff.
+  a non-required unresolved group, or a fallback-excluded group.
+  `selection=all` is a diagnostic full-catalog scope; scheduled nightly runs
+  use `selection=configured` and ignore the diff.
   `blocked` emits no unit matrix and fails `generate-matrix`.
-- `catalog_completeness` is separate from `plan_status`. Planned catalog groups
-  are reported in `unwired_planned_groups` and do not enter the configured
-  matrix, so they do not block nightly. The Summary distinguishes
+- `catalog_completeness` is separate from `plan_status`. Groups not onboarded
+  on any platform are reported in `not_onboarded_groups` and never enter the
+  configured matrix, so they do not block nightly. The Summary distinguishes
   `Configured matrix: complete|incomplete` from
   `Logical catalog completeness: full|partial`.
 - The repository contract enables PR `L1`, branch/nightly `L2`, and manual `L2`
@@ -335,20 +338,19 @@ Routing rules:
   contain at least one code change; a mixed documentation and code change is
   routed by its code paths.
 - Renames include both the old and new paths.
-- An active group selected on a platform executes, is explicitly declared
-  unsupported there, or is reported as unresolved. An unresolved required group
-  blocks the plan; any other unresolved group makes it `partial`. A selected
-  group is never silently skipped.
-- A directly affected group that is `planned` or declared unsupported on every
-  selected platform blocks the plan. Planned fallback is allowed only when the
-  planned group is not a direct match.
-- A selected planned group does not execute when it is reached through `all` or
-  an affected fallback. The platform runs every active group it can execute, so
-  a known gap cannot narrow coverage; excluded groups are reported in
-  `fallback_excluded`.
-- A missing required group, or a required group that is planned/unsupported,
-  blocks the plan. A non-required unresolved group makes the plan `partial`. A
-  platform with no executable groups blocks the plan.
+- A group selected on a platform executes, is fully ignored there (reported in
+  the ignored bucket), or is reported as unresolved. An unresolved required
+  group blocks the plan; any other unresolved group makes it `partial`. A
+  selected group is never silently skipped.
+- A directly affected group that no selected platform executes blocks the plan
+  unless it is not onboarded anywhere (fully ignored on every platform), in
+  which case the gap is advisory.
+- A selected group that is not onboarded anywhere does not execute. The
+  platform runs every group it can execute, so a known gap cannot narrow
+  coverage; excluded groups are reported in `fallback_excluded`.
+- A missing required group, or a required group that is fully ignored on the
+  platform, blocks the plan. A non-required unresolved group makes the plan
+  `partial`. A platform with no executable groups blocks the plan.
 - `plan_hash` and `expected_unit_groups` are propagated through the platform
   workflows. The runner attests them in `coverage-report/unit-results.json`, and
   the final CI gate verifies one hash across all platforms plus exact
@@ -372,8 +374,8 @@ python .github/scripts/ci/validate_unit_group_catalog.py
 ```
 
 The validator checks path existence against the git index, dependency
-acyclicity, platform group names, owner and unsupported declarations,
-required-group execution through aliases, tracked-path overlaps between logical
+acyclicity, platform group names, fully ignored groups, required-group
+execution through aliases, tracked-path overlaps between logical
 groups, and that every `tests/unit_tests/` directory has a logical group.
 
 ### Distributed test requirements

@@ -149,6 +149,44 @@ class RoutingIntegrityTests(unittest.TestCase):
         )
         self.assertTrue(any("executed group mismatch" in error for error in errors))
 
+    def test_single_platform_selection_cannot_soften_blocked_gaps(self) -> None:
+        # Regression: the CLI must decide "not onboarded anywhere" against
+        # every enabled platform, not just the selected ones. Selecting only
+        # ascend for an optimizer change (cuda executes optimizer) must stay a
+        # blocking gap, not degrade into an advisory not-onboarded gap with
+        # exit code 0.
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "plan.json"
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / ".github/scripts/ci/generate_test_plan.py"),
+                    "--event-name",
+                    "pull_request",
+                    "--stage",
+                    "pr",
+                    "--changed-files",
+                    "megatron/core/optimizer/distrib_optimizer.py",
+                    "--platforms",
+                    '["ascend"]',
+                    "--output",
+                    str(output),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn("Unit plan blocked", run.stderr)
+            plan = json.loads(output.read_text())
+            self.assertEqual(plan["plan_status"], "blocked")
+            self.assertIn("ascend", plan["expected_unit_groups"])
+            gap = next(gap for gap in plan["direct_gaps"] if gap["group"] == "optimizer")
+            self.assertEqual(gap["status"], "unresolved")
+            detail = next(detail for detail in gap["platforms"] if detail["platform"] == "ascend")
+            self.assertEqual(detail["status"], "ignored")
+
     def test_core_changes_include_known_consumers(self) -> None:
         for path in ("utils.py", "parallel_state.py", "activations.py"):
             plan = build_plan([f"megatron/core/{path}"], platforms=["cuda"], level="L2")

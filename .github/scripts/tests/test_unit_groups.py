@@ -503,6 +503,38 @@ class UnitGroupTests(unittest.TestCase):
         )
         self.assertIn("@triton", parser.get("report", "exclude_also"))
 
+    def test_real_runner_drops_paths_covered_by_directory_ignores(self):
+        # Ignore entries are directories matched with containment and
+        # trailing-slash normalization, mirroring
+        # unit_group_routing.entry_covers: a slashless or parent entry removes
+        # the same paths, and a fully covered group fails loudly instead of
+        # letting pytest collect unrelated tests.
+        cases = (
+            ('["tests/unit_tests"]', "tests/unit_tests/inference/"),
+            ('["tests/unit_tests/inference"]', "tests/unit_tests/inference/"),
+            ('["tests/unit_tests/inference/"]', "tests/unit_tests/inference"),
+        )
+        for ignored, test_path in cases:
+            with self.subTest(ignored=ignored, test_path=test_path):
+                result = subprocess.run(
+                    ["bash", str(ROOT / "tests/test_utils/runners/run_ci_unit_tests.sh")],
+                    env={
+                        **self.env,
+                        "CI_PYTHON_BIN": sys.executable,
+                        "CI_TEST_GROUP": "inference",
+                        "CI_TEST_PATH": test_path,
+                        "CI_NPROC_PER_NODE": "1",
+                        "CI_IGNORED_TESTS": ignored,
+                        "CI_PYTEST_EXTRA_ARGS": '["-q"]',
+                    },
+                    cwd=self.root,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("No tests selected", result.stdout + result.stderr)
+
     def test_transient_retry_keeps_only_final_coverage_and_reports_flakiness(self):
         script = self.root / "tests/test_utils/runners/run_ci_unit_tests.sh"
         script.write_text(

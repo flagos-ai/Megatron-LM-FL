@@ -42,57 +42,57 @@ python .github/scripts/ci/validate_unit_group_catalog.py
 ```
 
 The logical catalog defines logical groups, their source and test paths,
-dependencies, status (`active`, `planned`, or `unsupported`), and the groups
-required by each level. It is the only place that declares scope, in two
-separate fields: `paths` trigger a group (implementation code) and `test_targets`
-are what the group runs (test code). A platform config lists no groups at all —
-every active group runs on every platform unless the platform declares it in
-`unsupported_groups` with a reason, so onboarding a group is a one-file change.
-Each execution group runs the union of its logical groups' `test_targets`, minus
-the logical groups the platform opted out of, in catalog order. A group may set
-an `execution_group` alias (for example, `plugin` executes as `core`); the alias
-must target an existing active catalog group, and opting out of the target also
-stops the alias. `resolve_unit_groups.py` turns the contract into the pytest
-paths passed to `run_unit_groups.py`, including the plan's `planned-<group>`
-temporary groups. The validator fails when a tracked path matches more than one
-logical group, when a group mixes test code into `paths` or implementation code
-into `test_targets`, and when every platform opts out of an active group.
-`generate_test_plan.py` combines the catalog with the platform router and each
-selected platform's config, writes `unit-test-plan.json` and an Actions summary,
-and emits the per-platform execution matrix consumed by `ci.yml`.
+dependencies, and the groups required by each level. It is the only place that
+declares scope, in two separate fields: `paths` trigger a group (implementation
+code) and `test_targets` are what the group runs (test code). A platform config
+lists no groups at all — every group runs on every platform unless the platform
+lists the group's whole `test_targets` in `ignored_tests`, so onboarding a group
+is deleting its ignore entries in one platform file. Each execution group runs
+the union of its logical groups' `test_targets`, minus the logical groups the
+platform opted out of, in catalog order. A group may set an `execution_group`
+alias (for example, `plugin` executes as `core`); the alias must target an
+existing catalog group, and opting out of the target also stops the alias.
+`resolve_unit_groups.py` turns the contract into the pytest paths passed to
+`run_unit_groups.py`. The validator fails when a tracked path matches more than
+one logical group, when a group mixes test code into `paths` or implementation
+code into `test_targets`, and when a required group is fully ignored on a
+platform. `generate_test_plan.py` combines the catalog with the platform router
+and each selected platform's config, writes `unit-test-plan.json` and an Actions
+summary, and emits the per-platform execution matrix consumed by `ci.yml`.
 
 The plan is the routing gate for pull requests and the completeness gate for
 nightly. PRs use `selection=affected` and select from the diff. Scheduled runs
-use `selection=configured`: every active logical group each enabled platform can
+use `selection=configured`: every logical group each enabled platform can
 execute, with the diff ignored. `selection=all` remains a diagnostic scope over
 the entire logical catalog. The plan also records `scope`
 (`affected_matrix`, `configured_matrix`, or `all_catalog`), `direct_groups`
 (logical groups matched directly by a changed path), `direct_gaps` (direct groups
-no selected platform actually executes), `fallback_excluded` (active groups a
-planned-group fallback could not run), and a `plan_status` of `ready`, `partial`,
+no selected platform actually executes), `fallback_excluded` (groups a
+not-onboarded fallback could not run), and a `plan_status` of `ready`, `partial`,
 or `blocked`:
 
 - `ready`: the selected execution scope is complete and no required group is
   missing. For nightly this includes every configured execution group; an
   affected PR can select a smaller scope.
 - `partial`: the plan executes, but it relied on a shared/fallback selection, a
-  selected planned group, a non-required unresolved group, or a fallback-excluded
-  group. A declared unsupported group is an intentional platform exclusion and
-  does not by itself make the plan partial.
+  non-required unresolved group, or a fallback-excluded group. A group fully
+  ignored on a platform is an intentional opt-out and does not by itself make
+  the plan partial.
 - `blocked`: no unit matrix is emitted and `generate-matrix` fails.
 
-`catalog_completeness` and `unwired_planned_groups` are separate from
-`plan_status`. The logical catalog is `partial` while any group is still
-`planned`; those groups are not part of the configured matrix and do not block
-nightly. The Summary reports `Configured matrix: complete|incomplete`,
-`Logical catalog completeness: full|partial`, and the unwired planned groups
-separately.
+`catalog_completeness` and `not_onboarded_groups` are separate from
+`plan_status`. The logical catalog is `partial` while any group is fully
+ignored on every platform; those groups are not part of the configured matrix
+and do not block nightly. The Summary reports `Configured matrix:
+complete|incomplete`, `Logical catalog completeness: full|partial`, and the
+not-onboarded groups separately.
 
 The project gate policy is stage-specific. The PR stage accepts `ready` and
 `partial` plans because a known shared path intentionally expands to the full
-active matrix. Direct planned groups are advisory: their coverage gaps are
-reported while configured tests run. Unknown paths, route conflicts, active
-execution gaps, and required gaps remain `blocked` and cannot pass. Branch, nightly, and manual
+executable matrix. Directly affected groups that are not onboarded anywhere are
+advisory: their coverage gaps are reported while configured tests run. Unknown
+paths, route conflicts, execution gaps a selected platform could have covered,
+and required gaps remain `blocked` and cannot pass. Branch, nightly, and manual
 stages currently require `ready`.
 The `/ci run` and manual requested entrypoint uses the same planner and the same
 evidence gate; its report job downloads the requested plan and platform
@@ -104,62 +104,41 @@ single-device/distributed acceptance pipelines. Both use the platform's actual
 `nproc_per_node`. L0/L3/L4 and release acceptance are future design work, not
 runtime configuration. Add them only with executable adapters and gate evidence.
 
-Changes to a planned group's tests or source files execute automatically for
-affected PR runs. Test-only changes create a `planned-<group>` temporary
-execution group containing the changed, existing
-`tests/unit_tests/**/test_*.py` files. Source-only changes create the same
-temporary group with the existing test files owned by that planned group. The
-catalog remains `planned`.
-The final CI Summary includes a **Pending permanent onboarding** table listing
-each temporary group, changed files, platform/device, and execution result.
-Missing or invalid evidence is reported explicitly, including when platform
-execution fails. Maintainers should validate full-group coverage and runtime
-requirements before adding permanent mappings and marking the group active.
-
-Temporary group definitions travel in the hash-bound configuration identity;
-the executor validates the paths and includes these groups in normal JUnit and
-execution attestations. Their failures, missing results, and all-skipped results
-fail the final gate just like configured groups. They use each selected
-platform's existing image, process count, pytest options, and ignored tests;
-temporary planned groups respect platform `unsupported_groups`. A skipped
-planned group is listed in the onboarding table as `Skipped (unsupported on
-<platform>)`, with its reason, and is not required execution evidence. Planned
-groups may declare these platform exclusions before permanent activation.
-If every selected platform excludes the group, configured tests continue and
-the missing planned coverage remains advisory. Exclusions for regular active
-groups remain unchanged. No special hardware is provisioned.
-
-Deleted test files and helper/conftest-only changes do not create temporary
-planned groups. Configured tests continue and any unexecuted planned groups are
-reported as advisory coverage gaps. Nightly/configured selection remains
-unchanged; activating a group is still required for permanent coverage.
+Groups not onboarded on any platform (their whole `test_targets` ignored by
+every platform) are reported as `not_onboarded_groups`. A change that directly
+matches one reports an advisory coverage gap while the platform falls back to
+every group it can execute; a change that reaches one only through a shared
+fallback expands the same way and records the rest under `fallback_excluded`.
+Onboarding is a platform-file action: delete the group's ignore entries (and
+its source paths from the coverage omit list) in the same pull request.
 
 Blocking conditions:
 
-- A directly affected non-planned group has no execution coverage on any
-  selected platform. Direct planned groups do not block: existing active groups
-  run as a fallback, and unexecuted planned groups remain visible as warnings.
+- A directly affected group has no execution coverage on any selected platform
+  while some platform could run it. Groups not onboarded anywhere do not block:
+  existing groups run as a fallback, and the unexecuted group remains visible
+  as an advisory gap.
 - A changed path is unknown or matches more than one logical group (route
   conflict). Unknown paths still produce a diagnostic full fallback plan, but
   the plan is `blocked` and the fallback is not executed until catalog
   onboarding is completed.
-- A missing required group, a required group that is planned/unsupported, or a
-  platform with no executable groups.
-- A shared path falls back to every logical group and executes every active
-  group the platform can run. This is allowed but marked `partial`.
+- A missing required group, a required group that is fully ignored on a
+  platform, or a platform with no executable groups.
+- A shared path falls back to every logical group and executes every group the
+  platform can run. This is allowed but marked `partial`.
 
 Every changed path is classified before expansion. A shared path cannot hide an
-unknown path, route conflict, or directly affected non-planned execution gap in
-the same diff. Selection and plan hashes are independent of input path order.
+unknown path, route conflict, or directly affected execution gap in the same
+diff. Selection and plan hashes are independent of input path order.
 `global.impact_paths` separates shared runtime impact from path ownership:
 changes to `megatron/core/*.py` retain their logical owner and expand to all
-active groups on selected platforms. Test-runner and functional-test paths are
+onboarded groups on selected platforms. Test-runner and functional-test paths are
 known shared unit-test infrastructure; platform watch rules still determine
 which platforms run their functional cases.
 
-A planned group selected by `all` or by an affected fallback is not executed.
-The platform instead runs every active group it can execute, so a known gap
-cannot narrow coverage; groups it cannot run are listed under
+A group not onboarded anywhere that is selected by `all` or by an affected
+fallback is not executed. The platform instead runs every group it can execute,
+so a known gap cannot narrow coverage; groups it cannot run are listed under
 `fallback_excluded`.
 
 Plan identity is carried end to end: `ci.yml` exports `plan_hash` and
@@ -169,8 +148,8 @@ forward them, and `run_unit_groups.py` writes them to
 `missing_groups`, `unexpected_groups`, and `status`. The per-platform workflow
 verifies this attestation. The final `ci-complete` evidence check is implemented
 once in `flagcicd_gate.py`; it recomputes the uploaded plan hash and checks the
-schema, stage policy, materialized workflow matrix, and confirms that every planned `(platform,
-device)` reports the same `plan_hash`, executes exactly its expected groups, and
+schema, stage policy, materialized workflow matrix, and confirms that every `(platform,
+device)` in the matrix reports the same `plan_hash`, executes exactly its expected groups, and
 has `status=passed`. Each group must also have a zero exit code and valid JUnit
 counts from every configured rank and phase. At least one test must pass across
 the group; an individual experimental phase may be empty. Missing, corrupt,
@@ -200,8 +179,8 @@ shell and Python collectors support them; it is not an arbitrary collector
 configuration interface. Artifact names such as `coverage-<platform>-<device>` are
 transport labels and make no claim about logical-group completeness.
 `validate_unit_group_catalog.py` checks path existence against the git index,
-dependency acyclicity, platform group names, alias targets, owner and
-unsupported declarations, required-group execution through aliases, tracked-path
+dependency acyclicity, platform group names, alias targets, fully ignored
+groups, required-group execution through aliases, tracked-path
 overlaps between logical groups, and coverage of every `tests/unit_tests/`
 directory.
 

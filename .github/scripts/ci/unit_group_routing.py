@@ -231,6 +231,27 @@ def is_test_path(path: str) -> bool:
     return path.startswith("tests/") or "/tests/" in path
 
 
+def _normalized(path: str) -> str:
+    """Normalize a repository-relative path for scope comparisons.
+
+    Trailing slashes are insignificant: ``tests/unit_tests/inference/`` and
+    ``tests/unit_tests/inference`` describe the same scope.
+    """
+    return path.rstrip("/")
+
+
+def entry_covers(entry: str, path: str) -> bool:
+    """Return whether an ignore entry covers a repository path.
+
+    A directory entry covers everything beneath it, so a parent directory
+    such as ``tests/unit_tests`` ignores all test code below it; a file entry
+    covers only itself.
+    """
+    covered = _normalized(path)
+    scope = _normalized(entry)
+    return covered == scope or covered.startswith(scope + "/")
+
+
 def _ignored_paths(platform: PlatformUnit) -> frozenset[str]:
     """Path-shaped ignore entries (directories or files), node IDs excluded."""
     return frozenset(entry for entry in platform.ignored_tests if "::" not in entry)
@@ -242,12 +263,16 @@ def group_fully_ignored(group: Group, platform: PlatformUnit) -> bool:
     A group-level opt-out lists the group's whole ``test_targets`` in the
     platform's ``ignored_tests``; this is the single channel through which a
     platform can decline a catalog group. Partial ignores keep the group
-    running minus the ignored files.
+    running minus the ignored files. Entries are matched with directory
+    containment, so a trailing-slash-less or parent-directory entry opts out
+    the same scope.
     """
     if not group.test_targets:
         return False
-    ignored = _ignored_paths(platform)
-    return all(target in ignored for target in group.test_targets)
+    entries = _ignored_paths(platform)
+    return all(
+        any(entry_covers(entry, target) for entry in entries) for target in group.test_targets
+    )
 
 
 def execution_groups(catalog: Catalog, platform: PlatformUnit) -> dict[str, tuple[str, ...]]:

@@ -694,9 +694,15 @@ def main() -> int:
         else:
             labels = generate_matrix.event_labels() if args.event_name == "pull_request" else []
             platforms, _ = generate_matrix.select_platforms(rules, changed, args.event_name, labels)
+        # Load every enabled platform, not just the selected ones: the
+        # not-onboarded computation must reflect the whole fleet, so selecting
+        # a subset of platforms can never reclassify a group that another
+        # platform executes as "not onboarded anywhere" and soften a blocked
+        # plan into an advisory gap. The execution matrix below is still
+        # generated only for the selected platforms.
         platform_units = {
             name: unit_group_routing.load_platform(configs_dir / f"{name}.yml")
-            for name in platforms
+            for name in sorted(rules)
         }
         plan = build_plan(
             event_name=args.event_name,
