@@ -815,5 +815,4 @@ def test_dsa_aux_gradient_scaling_with_context_parallel(per_token, cp_size, vari
         DSAIndexerLossAutoScaler.main_loss_backward_scale = old_scale
 
 
-
 ######## FlagScale End ########
