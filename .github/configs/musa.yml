@@ -12,17 +12,20 @@ runner_labels:
 ci_image: harbor.baai.ac.cn/flagscale/flagscale-train:dev-musa-py3.10-20260917
 
 # Dataset/tokenizer volumes for local runner assets under /data
+# NOTE: do NOT bind-mount host MUSA driver libraries here. The CI image
+# (dev-musa-py3.10-20260917) already ships the matching driver userspace
+# (libmusa.so -> libmusa.so.1 -> libmusa.so.5.2.0, same build as the runner
+# host's 5.2.0-server driver), and torch.musa works without any host mounts.
+# Hardcoded host paths (e.g. libmusa.so.4.3.5, /usr/local/musa-4.3.4) do not
+# exist on the current runner host: docker then auto-creates them as
+# directories at container-create time and "docker start" fails with
+# "not a directory ... mount a directory onto a file" (OCI ENOTDIR), which
+# is what broke prepare-te-fl-musa on every CI run since 92f9e14.
 container_volumes:
   - /home/flagscale_cicd/flask/static:/workspace/report
   - /home/flagscale_cicd/flask/config:/workspace/config
   - /data/megatron-ci-assets-20260726/baai_datasets:/home/gitlab-runner/data
   - /data/megatron-ci-assets-20260726/baai_tokenizers:/home/gitlab-runner/tokenizers
-  # Override broken libmusa.so stub inside the image.
-  - /usr/lib/x86_64-linux-gnu/libmusa.so:/usr/lib/x86_64-linux-gnu/libmusa.so
-  - /usr/lib/x86_64-linux-gnu/libmusa.so.1:/usr/lib/x86_64-linux-gnu/libmusa.so.1
-  - /usr/lib/x86_64-linux-gnu/libmusa.so.4.3.5:/usr/lib/x86_64-linux-gnu/libmusa.so.4.3.5
-  # Mount MUSA driver runtime libraries.
-  - /usr/local/musa-4.3.4:/usr/local/musa-4.3.4
 
 # Container options (hardware-specific settings)
 container_options: >-
