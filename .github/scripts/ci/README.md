@@ -52,6 +52,11 @@ the union of its logical groups' `test_targets`, minus the logical groups the
 platform opted out of, in catalog order. A group may set an `execution_group`
 alias (for example, `plugin` executes as `core`); the alias must target an
 existing catalog group, and opting out of the target also stops the alias.
+Plugin framework tests live in `tests/unit_tests/plugin/framework/` and execute
+through the `plugin -> core` alias. DSA tests live in the sibling `dsa_kernel/`
+directory and retain their separate group and platform ignores. A broad ignore
+of `tests/unit_tests/plugin/` would cover both scopes, so use the specific
+subdirectory for platform exclusions.
 `resolve_unit_groups.py` turns the contract into the pytest paths passed to
 `run_unit_groups.py`. The validator fails when a tracked path matches more than
 one logical group, when a group mixes test code into `paths` or implementation

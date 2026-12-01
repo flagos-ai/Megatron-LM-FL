@@ -76,7 +76,7 @@ test_matrix:
       # core-XMLIR mock intercepts torch.cuda.utilization() and loads
       # /usr/local/xcudart/lib/libxpunvidia-ml.so.1 (NVML shim) which is
       # absent in the CI image; ascend ignores this for the same reason.
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_utilization_returns_numeric
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_utilization_returns_numeric
       # XCCL/FlagCX process group teardown corrupts memory during
       # test_get_tensor_model_parallel_src_rank; the subsequent pytest
       # reset_env_vars fixture calls os.environ.update() on the corrupted
@@ -322,7 +322,7 @@ test_matrix:
       # Category: group-level opt-out (directory-level ignore).
       # Owner: to be registered during per-platform baseline calibration.
       # Re-enable: delete the entries below to run this group on this platform.
-      - tests/unit_tests/plugin/
+      - tests/unit_tests/plugin/dsa_kernel/
 
       # [group opt-out: flagcicd_cov] FlagCICD supplementary coverage cases are written and validated against CUDA only.
       # Category: group-level opt-out (directory-level ignore).

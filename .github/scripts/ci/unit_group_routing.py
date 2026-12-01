@@ -186,7 +186,18 @@ class Catalog:
                         continue
                     probe = f"tests/unit_tests/{directory.name}/"
                     if self.matches(probe) is None:
-                        errors.append(f"Unit-test directory has no logical group: {probe}")
+                        # A parent directory may be partitioned into disjoint
+                        # groups, such as plugin/framework and plugin/dsa_kernel.
+                        if not any(
+                            target.startswith(probe)
+                            for group in self.groups.values()
+                            for target in group.test_targets
+                        ):
+                            errors.append(f"Unit-test directory has no logical group: {probe}")
+                        for test in sorted(directory.rglob("test_*.py")):
+                            path = test.relative_to(root).as_posix()
+                            if not self.matches_all(path):
+                                errors.append(f"Unit-test file has no logical group: {path}")
         return errors
 
     def _cycle_errors(self) -> list[str]:

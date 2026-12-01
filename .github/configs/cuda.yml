@@ -808,7 +808,7 @@ test_matrix:
       # Category: group-level opt-out (directory-level ignore).
       # Owner: to be registered during per-platform baseline calibration.
       # Re-enable: delete the entries below to run this group on this platform.
-      - tests/unit_tests/plugin/
+      - tests/unit_tests/plugin/dsa_kernel/
 
       # [not onboarded - transition: inference] Inference tests are not onboarded or validated in this CI runtime yet.
       # Category: whole-group opt-out (directory-level ignore). This is a

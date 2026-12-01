@@ -29,7 +29,9 @@ class ExecutionPathsTests(unittest.TestCase):
 
     def test_alias_group_contributes_its_test_targets(self) -> None:
         paths = routing.execution_paths(self.catalog, load("cuda"), "core")
-        self.assertEqual(paths, ("tests/unit_tests/test_*.py", "megatron/plugin/tests/"))
+        self.assertEqual(
+            paths, ("tests/unit_tests/test_*.py", "tests/unit_tests/plugin/framework/")
+        )
 
     def test_unsupported_group_is_dropped_from_the_alias(self) -> None:
         paths = routing.execution_paths(self.catalog, load("musa"), "core")

@@ -436,7 +436,7 @@ test_matrix:
       # Category: group-level opt-out (directory-level ignore).
       # Owner: to be registered during per-platform baseline calibration.
       # Re-enable: delete the entries below to run this group on this platform.
-      - tests/unit_tests/plugin/
+      - tests/unit_tests/plugin/dsa_kernel/
 
       # [group opt-out: flagcicd_cov] FlagCICD supplementary coverage cases are written and validated against CUDA only.
       # Category: group-level opt-out (directory-level ignore).

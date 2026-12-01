@@ -93,7 +93,7 @@ snapshot. No automatic test retries are added.
 Coverage data is isolated per group. Coverage measures `megatron/plugin/*` and
 `megatron/core/*`; it is core/plugin coverage, not full unit-group coverage.
 The reported denominator leaves out `coverage.omit` in `.flagcicd/project.yaml`
-(plugin test code and sources of groups not onboarded on any platform)
+(sources of groups not onboarded on any platform)
 plus the platform's `test_matrix.unit.coverage_omit` (other vendors' plugin
 directories). Triton kernel functions (`@triton.jit`, `@triton.autotune`,
 `@triton.heuristics`) are excluded from the report as well: their bodies are
@@ -233,6 +233,15 @@ source or test change blocks the plan if no selected platform can execute that
 group. No hardware matrix is emitted, and ignored groups do not widen selection.
 Re-enable the affected scope on at least one selected platform to validate the
 change. Shared infrastructure changes still select all executable groups.
+
+Plugin tests live under `tests/unit_tests/plugin/`: `framework/` contains plugin
+framework/platform tests and executes as part of `core`; `dsa_kernel/` remains a
+separate logical group with its own onboarding policy. Keep ignores specific to
+the relevant subdirectory so a DSA exclusion cannot disable framework tests.
+Framework tests inherit the shared `tests/unit_tests/conftest.py` fixtures, like
+other unit tests. Their relocation therefore needs validation in the CI runtime
+as well as path/routing checks. Test code is outside the coverage source roots
+and no longer needs an omit entry under `megatron/plugin/`.
 
 The catalog remains authoritative. A platform that cannot execute a group lists
 the group's whole `test_targets` in `ignored_tests` with a reason comment; it

@@ -130,19 +130,19 @@ test_matrix:
       ## 7. core — platform contract (monitoring methods return None)
       # platform_npu.py monitoring API returns None instead of int/float/bool.
       # Remove after fixing platform_npu.py.
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_clock_rate_returns_numeric
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_get_compile_backend_returns_string
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_is_triton_supported_returns_bool
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_power_draw_returns_numeric
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_temperature_returns_numeric
-      - megatron/plugin/tests/test_platform.py::TestAllRegisteredPlatformsContract::test_utilization_returns_numeric
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_clock_rate_returns_numeric
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_get_compile_backend_returns_string
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_is_triton_supported_returns_bool
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_power_draw_returns_numeric
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_temperature_returns_numeric
+      - tests/unit_tests/plugin/framework/test_platform.py::TestAllRegisteredPlatformsContract::test_utilization_returns_numeric
 
       ## 7b. core — CUDA platform compatibility layer tests (mocked torch.cuda facade)
       # These tests verify CUDA platform behavior when torch.cuda reports a
       # compatibility facade that doesn't match the native device type. On
       # Ascend NPU the mock setup conflicts with the real torch.npu runtime.
-      - megatron/plugin/tests/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_rejects_compatibility_facade_with_native_device_type
-      - megatron/plugin/tests/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_accepts_matching_native_device_type
+      - tests/unit_tests/plugin/framework/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_rejects_compatibility_facade_with_native_device_type
+      - tests/unit_tests/plugin/framework/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_accepts_matching_native_device_type
 
       ## 8. core — single-rank checkpoint fixture incompatible with multi-GPU
       # test_save_checkpoint[torch] uses initialize_model_parallel(1,1)
@@ -363,7 +363,7 @@ test_matrix:
       # Category: group-level opt-out (directory-level ignore).
       # Owner: to be registered during per-platform baseline calibration.
       # Re-enable: delete the entries below to run this group on this platform.
-      - tests/unit_tests/plugin/
+      - tests/unit_tests/plugin/dsa_kernel/
 
       # [group opt-out: flagcicd_cov] FlagCICD supplementary coverage cases are written and validated against CUDA only.
       # Category: group-level opt-out (directory-level ignore).

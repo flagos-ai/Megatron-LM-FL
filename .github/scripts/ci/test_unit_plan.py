@@ -119,7 +119,46 @@ class CatalogTests(unittest.TestCase):
                 continue
             probe = f"tests/unit_tests/{directory.name}/"
             with self.subTest(directory=probe):
-                self.assertIsNotNone(self.catalog.matches(probe))
+                self.assertTrue(
+                    self.catalog.matches(probe)
+                    or any(
+                        target.startswith(probe)
+                        for group in self.catalog.groups.values()
+                        for target in group.test_targets
+                    )
+                )
+
+    def test_plugin_framework_and_dsa_tests_have_disjoint_owners(self):
+        framework = ROOT / "tests/unit_tests/plugin/framework"
+        files = sorted(framework.glob("test_*.py"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(path=path.name):
+                self.assertEqual(
+                    self.catalog.matches_all(path.relative_to(ROOT).as_posix()), ["plugin"]
+                )
+        self.assertEqual(
+            self.catalog.matches_all("tests/unit_tests/plugin/dsa_kernel/test_fused_dsa.py"),
+            ["dsa_kernel"],
+        )
+        for name, platform in self.platforms.items():
+            with self.subTest(platform=name):
+                self.assertTrue(
+                    routing.group_fully_ignored(self.catalog.groups["dsa_kernel"], platform)
+                )
+                self.assertEqual(
+                    routing.group_fully_ignored(self.catalog.groups["plugin"], platform),
+                    name == "musa",
+                )
+
+    def test_partitioned_test_directory_rejects_unowned_tests(self):
+        groups = dict(self.catalog.groups)
+        del groups["dsa_kernel"]
+        incomplete = dataclasses.replace(self.catalog, groups=groups)
+        self.assertIn(
+            "Unit-test file has no logical group: tests/unit_tests/plugin/dsa_kernel/test_fused_dsa.py",
+            incomplete.validate(ROOT),
+        )
 
     def test_every_platform_group_exists_in_the_catalog(self):
         for name, platform in self.platforms.items():
@@ -141,7 +180,7 @@ class CatalogTests(unittest.TestCase):
     def test_catalog_defines_the_coverage_boundary(self):
         self.assertEqual(self.catalog.coverage_sources, ("megatron/plugin/", "megatron/core/"))
 
-    def test_coverage_omits_only_test_code_and_not_onboarded_group_sources(self):
+    def test_coverage_omits_only_not_onboarded_group_sources(self):
         not_onboarded_paths = set()
         for group in self.catalog.groups.values():
             if all(
@@ -150,7 +189,7 @@ class CatalogTests(unittest.TestCase):
                 not_onboarded_paths.update(group.paths)
         for path in self.catalog.coverage_omit:
             with self.subTest(path=path):
-                self.assertTrue(path == "megatron/plugin/tests/" or path in not_onboarded_paths)
+                self.assertIn(path, not_onboarded_paths)
 
     def test_platform_coverage_omit_is_limited_to_vendor_plugin_directories(self):
         for name, platform in self.platforms.items():
@@ -480,7 +519,9 @@ class SelectionTests(unittest.TestCase):
                 )
 
     def test_plugin_tests_select_plugin_executed_by_core(self):
-        plan = build_plan(["megatron/plugin/tests/test_override.py"], platforms=["cuda"])
+        plan = build_plan(
+            ["tests/unit_tests/plugin/framework/test_override.py"], platforms=["cuda"]
+        )
         self.assertEqual(selected_names(plan, "cuda"), ["core", "plugin"])
         self.assertEqual(execution_names(plan, "cuda"), {"core"})
 
@@ -1049,7 +1090,7 @@ class MaterializationTests(unittest.TestCase):
         )
         self.assertEqual(platform["fallback_excluded"], [])
         self.assertIn("ignored_tests", excluded["plugin"]["reason"])
-        self.assertIn("megatron/plugin/tests/", excluded["plugin"]["reason"])
+        self.assertIn("tests/unit_tests/plugin/framework/", excluded["plugin"]["reason"])
         self.assertEqual(plan["plan_status"], "partial")
         with tempfile.TemporaryDirectory() as directory:
             summary = pathlib.Path(directory) / "summary.md"
