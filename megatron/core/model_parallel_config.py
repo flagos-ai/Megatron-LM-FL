@@ -429,7 +429,9 @@ class ModelParallelConfig:
     """Enable the heterogeneous training."""
 
     hetero_pipeline_layer_split: list = None
-    """A list of lists, each sublist contains numbers of layers to be processed in the corresponding pipeline stages for one device type."""
+    """A list of lists, each sublist contains numbers of layers to be processed
+    in the corresponding pipeline stages for one device type.
+    """
     ######## FlagScale End ########
 
     def __post_init__(self):
