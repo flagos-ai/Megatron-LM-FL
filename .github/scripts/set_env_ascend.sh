@@ -180,13 +180,6 @@ setup_unit_environment() {
   install_flash_attn_collection_stub
 }
 
-setup_build_environment() {
-  ci_activate_python_environment
-  validate_ascend_torch
-  ci_install_project
-  configure_ascend_runtime
-}
-
 ci_require_env CI_TEST_SUITE
 case "$CI_TEST_SUITE" in
   unit_group)
@@ -205,7 +198,8 @@ case "$CI_TEST_SUITE" in
     configure_ascend_runtime
     ;;
   build)
-    setup_build_environment
+    # The Python-only TE-FL wheel uses the interpreter from this container.
+    ci_activate_python_environment
     ;;
   *)
     echo "::error::Unsupported CI_TEST_SUITE: $CI_TEST_SUITE"
