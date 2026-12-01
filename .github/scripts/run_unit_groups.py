@@ -373,6 +373,27 @@ def main() -> int:
     groups = json.loads(os.environ["CI_TEST_GROUPS"])
     if not isinstance(groups, list) or not groups:
         raise ValueError("CI_TEST_GROUPS must be a non-empty array")
+
+    expected = json.loads(os.environ.get("CI_EXPECTED_UNIT_GROUPS", "[]"))
+    if not isinstance(expected, list) or any(
+        not isinstance(name, str) or not name for name in expected
+    ):
+        raise ValueError("CI_EXPECTED_UNIT_GROUPS must be a JSON array of non-empty strings")
+    if len(expected) != len(set(expected)):
+        raise ValueError("CI_EXPECTED_UNIT_GROUPS must not contain duplicates")
+
+    platform = os.environ["CI_PLATFORM"]
+    if (
+        platform == "ascend"
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and not expected
+    ):
+        import yaml
+
+        config_path = Path(__file__).resolve().parents[1] / "configs" / "ascend.yml"
+        unit_config = yaml.safe_load(config_path.read_text())["test_matrix"]["unit"]
+        groups.extend(unit_config.get("manual_groups", []))
+
     names = set()
     for group in groups:
         name = group["name"]
@@ -382,13 +403,6 @@ def main() -> int:
             raise ValueError(f"Missing test path for unit group: {name}")
         names.add(name)
 
-    expected = json.loads(os.environ.get("CI_EXPECTED_UNIT_GROUPS", "[]"))
-    if not isinstance(expected, list) or any(
-        not isinstance(name, str) or not name for name in expected
-    ):
-        raise ValueError("CI_EXPECTED_UNIT_GROUPS must be a JSON array of non-empty strings")
-    if len(expected) != len(set(expected)):
-        raise ValueError("CI_EXPECTED_UNIT_GROUPS must not contain duplicates")
     plan_hash = os.environ.get("CI_PLAN_HASH", "").strip()
     if expected:
         if not plan_hash:
@@ -404,7 +418,6 @@ def main() -> int:
     workspace = Path(os.environ["GITHUB_WORKSPACE"])
     reports = workspace / "coverage-report"
     reports.mkdir(exist_ok=True)
-    platform = os.environ["CI_PLATFORM"]
     device = os.environ["CI_DEVICE"]
     results_path = reports / "unit-results.json"
     results_path.write_text(

@@ -1,13 +1,13 @@
 # Ascend Hardware Configuration for Megatron-LM-FL
 # This file defines CI/CD settings for Ascend-based testing.
-# Validated on: Ascend 910C (A3), 8 CI-visible devices, CANN 9.0.0, torch 2.7.1
+# Runner target: Ascend 910C (A3), 8 CI-visible devices, CANN 9.0.0.
 
 hardware_name: ascend
 display_name: 'Ascend Tests'
 setup_script: .github/scripts/set_env_ascend.sh
 
-# CI image for the Ascend environment (built and pushed 2026-09-15, validated on Ascend 910C)
-ci_image: harbor.baai.ac.cn/flagscale/flagscale-train:dev-ascend-py3.12-20260915
+# TE-FL Ascend CI image under validation for Megatron.
+ci_image: harbor.baai.ac.cn/flagos-dev/transformer-engine-fl:v2.17.0-ascend-ci-20261201
 
 # Runner labels for the Ascend node
 runner_labels:
@@ -85,6 +85,37 @@ test_matrix:
       - name: others
         path: tests/unit_tests/post_training/ tests/unit_tests/tokenizers/ tests/unit_tests/utils/
         description: post-training, tokenizer, and utility tests
+    # Extra groups for the standalone manual workflow. The routing catalog still
+    # describes the groups supported by the normal Ascend CI gate.
+    manual_groups:
+      - name: transformer
+        path: tests/unit_tests/transformer/
+      - name: optimizer
+        path: tests/unit_tests/optimizer/
+      - name: training
+        path: tests/unit_tests/training/
+      - name: ssm
+        path: tests/unit_tests/ssm/
+      - name: resharding
+        path: tests/unit_tests/resharding/
+      - name: inference
+        path: tests/unit_tests/inference/
+      - name: rl
+        path: tests/unit_tests/rl/
+      - name: export
+        path: tests/unit_tests/export/
+      - name: extensions
+        path: tests/unit_tests/extension/
+      - name: a2a_overlap
+        path: tests/unit_tests/a2a_overlap/
+      - name: elastification
+        path: tests/unit_tests/elastification/
+      - name: dsa_kernel
+        path: tests/unit_tests/plugin/
+      - name: flagcicd_cov
+        path: tests/unit_tests/flagcicd_cov/
+      - name: tools
+        path: tests/unit_tests/tools/
     # Ignored test files/cases for unit tests.
     # These are skipped when running pytest on Ascend NPU.
     unsupported_groups:
