@@ -223,7 +223,7 @@ class RoutingIntegrityTests(unittest.TestCase):
         plan = build_plan([], selection="configured", level="L2", event="schedule")
         self.assertEqual(plan["plan_status"], "ready")
         self.assertEqual(len(plan["platforms"]), 9)
-        self.assertEqual(sum(map(len, plan["expected_unit_groups"].values())), 94)
+        self.assertEqual(sum(map(len, plan["expected_unit_groups"].values())), 97)
         for platform in plan["platforms"]:
             self.assertEqual(
                 plan["expected_unit_groups"][platform["name"]], platform["configured_groups"]

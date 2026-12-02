@@ -297,17 +297,28 @@ test_matrix:
       # MUSA produces a wider tolerance for this fused-softmax comparison.
       - tests/unit_tests/fusions/test_torch_softmax.py::TestTorchSoftmax::test_causal_mask_equal_scores
 
-      # [group opt-out: transformer] Transformer unit tests currently run only on CUDA.
-      # Category: group-level opt-out (directory-level ignore).
+      # [measured 2026-12-02, worker33020 S5000, image dev-musa-py3.10-20260917,
+      #  PR #243 head 7fcf5cb] Baseline run of tests/unit_tests/transformer/:
+      #  per rank 616 collected, 450 passed, 95 failed, 71 skipped. Failures
+      #  concentrate in experimental_attention_variant/test_dsv4_hybrid_native_parity.py
+      #  (RuntimeError: ClampScalar Unsupported tensor dtype: Double -- MUDNN
+      #  has no fp64 clamp; AssertionError: fast_hadamard_transform is not
+      #  installed) and one NaN mismatch in
+      #  experimental_attention_variant/test_csa_fused_sparse_attention.py.
+      #  The group also ended with rank 6 SIGABRT, leaving only 3/8 JUnit
+      #  reports (rank-divergence cascade; trigger not yet located).
+      # Category: group-level opt-out (directory-level ignore), measured.
       # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: delete the entries below to run this group on this platform.
+      # Re-enable: ignore the two failing files above, locate the SIGABRT
+      #   trigger, then delete the entry below to run this group.
       - tests/unit_tests/transformer/
 
-      # [group opt-out: optimizer] Optimizer tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage.
-      # Category: group-level opt-out (directory-level ignore).
-      # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: delete the entries below to run this group on this platform.
-      - tests/unit_tests/optimizer/
+      # [onboarded 2026-12-02, worker33020 S5000, image dev-musa-py3.10-20260917,
+      #  PR #243 head 7fcf5cb] Optimizer group un-ignored on MUSA after a
+      #  baseline run of tests/unit_tests/optimizer/: 17 collected per rank,
+      #  8/8 ranks all passed (full JUnit evidence). Was previously
+      #  "Optimizer tests are not onboarded or validated in the musa CI
+      #  runtime; CUDA provides execution coverage."
 
       # [group opt-out: extensions] Extension tests are not onboarded or validated in the musa CI runtime; CUDA provides execution coverage.
       # Category: group-level opt-out (directory-level ignore).
@@ -363,23 +374,28 @@ test_matrix:
       #   coverage.
       - tests/unit_tests/rl/
 
-      # [not onboarded - transition: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
-      # Category: whole-group opt-out (directory-level ignore). This is a
-      # migration measure, not the target state: the unit-test architecture
-      # evolution plan splits this group into fine-grained subgroups first.
-      # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: split the group into fine-grained subgroups, delete
-      #   this entry on each platform that can run it after adding
-      #   coverage.
-      - tests/unit_tests/training/
+      # [onboarded 2026-12-02, worker33020 S5000, image dev-musa-py3.10-20260917,
+      #  PR #243 head 7fcf5cb] Training group un-ignored on MUSA after a
+      #  baseline run of tests/unit_tests/training/: 293 collected per rank,
+      #  8/8 ranks all passed (full JUnit evidence).
 
       # [not onboarded - transition: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # [measured 2026-12-02, worker33020 S5000, image dev-musa-py3.10-20260917]
+      #  Baseline run of tests/unit_tests/ssm/: per rank 211 collected,
+      #  126 passed, 37 failed + 1 error, 47 skipped. Root causes:
+      #  mamba-ssm / flash-linear-attention missing from the MUSA unit image
+      #  (ImportError in test_hybrid_block.py, NameError
+      #  causal_conv1d_varlen_states in ops/test_ssm_kernel.py) and triton
+      #  CompilationError for the Mamba SSD chunk kernels
+      #  (ops/test_ssd_chunk_scan.py, ops/test_ssd_combined.py).
       # Category: whole-group opt-out (directory-level ignore). This is a
       # migration measure, not the target state: the unit-test architecture
       # evolution plan splits this group into fine-grained subgroups first.
       # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: split the group into fine-grained subgroups, delete
-      #   this entry on each platform that can run it, and remove
+      # Re-enable: install mamba-ssm / flash-linear-attention in the runtime
+      #   (or ignore the dependency-gated files), resolve the SSD triton
+      #   kernels on MUSA, then delete the entry below on each platform that
+      #   can run it, and remove
       #   megatron/core/ssm/ from coverage.omit in
       #   .flagcicd/project.yaml so the sources re-enter the coverage
       #   denominator. coverage.omit is global: decide the denominator
@@ -387,19 +403,23 @@ test_matrix:
       #   denominator even on platforms that still ignore the group.
       - tests/unit_tests/ssm/
 
-      # [not onboarded - transition: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
-      # Category: whole-group opt-out (directory-level ignore). This is a
-      # migration measure, not the target state: the unit-test architecture
-      # evolution plan splits this group into fine-grained subgroups first.
-      # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: split the group into fine-grained subgroups, delete
-      #   this entry on each platform that can run it, and remove
-      #   megatron/core/resharding/ from coverage.omit in
-      #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator. coverage.omit is global: decide the denominator
-      #   policy first, because removing it changes every platform's
-      #   denominator even on platforms that still ignore the group.
-      - tests/unit_tests/resharding/
+      # [onboarded 2026-12-02, worker33020 S5000, image dev-musa-py3.10-20260917,
+      #  PR #243 head 7fcf5cb] Resharding group un-ignored on MUSA after a
+      #  baseline run of tests/unit_tests/resharding/: per rank 221
+      #  collected, 136 passed, 53 skipped, and all 32 failures confined to
+      #  test_model_swap.py (kept ignored below).
+      # [measured 2026-12-02, worker33020 S5000] test_model_swap: every
+      #  test_swap_gpt_parametrized variant fails at the MoE-router TopK
+      #  with "RuntimeError: TopkOut MUDNN failed in: Run" (MUDNN operator
+      #  defect on S5000; identical under nccl and gloo process-group
+      #  backends). Other resharding files (planner, execution, copy
+      #  services, dp balancing, workload packer, ...) pass on MUSA.
+      # Category: platform runtime defect (MUDNN TopkOut), file-level ignore.
+      # Owner: Moore Threads runtime (to be registered).
+      # Re-enable: remove the entry below once the MUDNN TopkOut kernel
+      #   handles the router top-k path on S5000. Keep megatron/core/resharding/
+      #   in coverage.omit decisions global (see .flagcicd/project.yaml).
+      - tests/unit_tests/resharding/test_model_swap.py
 
       # [not onboarded - transition: export] Model-export tests are not onboarded or validated in this CI runtime yet.
       # Category: whole-group opt-out (directory-level ignore). This is a
