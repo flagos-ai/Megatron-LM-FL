@@ -652,7 +652,7 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(groups <= execution_names(plan, "cuda"))
         self.assertNotIn("dsa_kernel", execution_names(plan, "cuda"))
         for platform in plan["platforms"]:
-            if platform["name"] not in {"cuda", "hygon"}:
+            if platform["name"] not in {"ascend", "cuda", "hygon"}:
                 ignored = {group["name"] for group in platform["ignored"]}
                 if platform["name"] == "musa":
                     self.assertTrue((groups - {"optimizer"}) <= ignored)
@@ -768,13 +768,13 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(test_file, training_files)
         for name, platform in platforms.items():
             with self.subTest(platform=name):
-                # Hygon and MUSA execute training; other platforms keep it ignored.
+                # Ascend, Hygon, and MUSA execute training; other platforms keep it ignored.
                 self.assertEqual(
-                    "training" in execution_names(plan, name), name in {"hygon", "musa"}
+                    "training" in execution_names(plan, name), name in {"ascend", "hygon", "musa"}
                 )
                 ignored = platform.data["test_matrix"]["unit"]["ignored_tests"]
                 self.assertNotIn(test_file, ignored)
-                self.assertEqual(msc_case in ignored, name in {"enflame", "hygon", "ppu"})
+                self.assertEqual(msc_case in ignored, name in {"ascend", "enflame", "hygon", "ppu"})
 
     def test_direct_group_ignored_on_selected_platform_blocks_the_plan(self):
         plan = build_plan(["megatron/plugin/Ascend/ascend_plugin.py"], platforms=["musa"])
@@ -993,10 +993,10 @@ class MaterializationTests(unittest.TestCase):
         cls.platforms = load_platforms()
 
     def test_platform_without_transformer_reports_ignored(self):
-        plan = build_plan(["megatron/core/transformer/attention.py"], platforms=["ascend"])
-        self.assertEqual(selected_names(plan, "ascend"), ["core", "models"])
+        plan = build_plan(["megatron/core/transformer/attention.py"], platforms=["metax"])
+        self.assertEqual(selected_names(plan, "metax"), ["core", "models"])
         self.assertEqual(
-            [group["name"] for group in platform_plan(plan, "ascend")["ignored"]], ["transformer"]
+            [group["name"] for group in platform_plan(plan, "metax")["ignored"]], ["transformer"]
         )
 
     def test_hygon_missing_groups_are_reported(self):

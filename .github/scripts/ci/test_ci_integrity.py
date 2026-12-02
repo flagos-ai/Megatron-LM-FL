@@ -167,7 +167,7 @@ class RoutingIntegrityTests(unittest.TestCase):
                     "--changed-files",
                     "megatron/core/optimizer/distrib_optimizer.py",
                     "--platforms",
-                    '["ascend"]',
+                    '["metax"]',
                     "--output",
                     str(output),
                 ],
@@ -180,10 +180,10 @@ class RoutingIntegrityTests(unittest.TestCase):
             self.assertIn("Unit plan blocked", run.stderr)
             plan = json.loads(output.read_text())
             self.assertEqual(plan["plan_status"], "blocked")
-            self.assertIn("ascend", plan["expected_unit_groups"])
+            self.assertIn("metax", plan["expected_unit_groups"])
             gap = next(gap for gap in plan["direct_gaps"] if gap["group"] == "optimizer")
             self.assertEqual(gap["status"], "unresolved")
-            detail = next(detail for detail in gap["platforms"] if detail["platform"] == "ascend")
+            detail = next(detail for detail in gap["platforms"] if detail["platform"] == "metax")
             self.assertEqual(detail["status"], "ignored")
 
     def test_core_changes_include_known_consumers(self) -> None:
@@ -223,7 +223,7 @@ class RoutingIntegrityTests(unittest.TestCase):
         plan = build_plan([], selection="configured", level="L2", event="schedule")
         self.assertEqual(plan["plan_status"], "ready")
         self.assertEqual(len(plan["platforms"]), 9)
-        self.assertEqual(sum(map(len, plan["expected_unit_groups"].values())), 89)
+        self.assertEqual(sum(map(len, plan["expected_unit_groups"].values())), 97)
         for platform in plan["platforms"]:
             self.assertEqual(
                 plan["expected_unit_groups"][platform["name"]], platform["configured_groups"]
