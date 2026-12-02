@@ -654,7 +654,11 @@ class SelectionTests(unittest.TestCase):
         for platform in plan["platforms"]:
             if platform["name"] not in {"cuda", "hygon"}:
                 ignored = {group["name"] for group in platform["ignored"]}
-                self.assertTrue(groups <= ignored)
+                if platform["name"] == "musa":
+                    self.assertTrue((groups - {"optimizer"}) <= ignored)
+                    self.assertIn("optimizer", execution_names(plan, "musa"))
+                else:
+                    self.assertTrue(groups <= ignored)
 
     def test_shared_unit_conftest_has_no_unmapped_paths(self):
         plan = build_plan(["tests/unit_tests/conftest.py"], platforms=["cuda"])
@@ -764,8 +768,10 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(test_file, training_files)
         for name, platform in platforms.items():
             with self.subTest(platform=name):
-                # Only Hygon executes training; other platforms keep it ignored.
-                self.assertEqual("training" in execution_names(plan, name), name == "hygon")
+                # Hygon and MUSA execute training; other platforms keep it ignored.
+                self.assertEqual(
+                    "training" in execution_names(plan, name), name in {"hygon", "musa"}
+                )
                 ignored = platform.data["test_matrix"]["unit"]["ignored_tests"]
                 self.assertNotIn(test_file, ignored)
                 self.assertEqual(msc_case in ignored, name in {"enflame", "hygon", "ppu"})
@@ -1081,13 +1087,10 @@ class MaterializationTests(unittest.TestCase):
                 "export",
                 "extensions",
                 "inference",
-                "optimizer",
                 "plugin",
-                "resharding",
                 "rl",
                 "ssm",
                 "tools",
-                "training",
                 "transformer",
             ],
         )
