@@ -60,8 +60,6 @@ coverage:
   # Owned by planned groups that no platform executes yet. Remove an entry
   # when its group becomes active.
   - megatron/core/inference/
-  - megatron/core/ssm/
-  - megatron/core/resharding/
   - megatron/core/export/
 test_groups:
 - name: core
