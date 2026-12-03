@@ -479,6 +479,15 @@ class TransformerConfig(ModelParallelConfig):
     - An integer N: Represents a (N-1):N ratio, meaning (N-1) LA layers for every 1 SDPA layer
     - A list that defines a custom pattern, e.g.: [1,1,1,0,1,1,1,0,1,1,1,0]"""
 
+    supervised_token_lm_head: bool = False
+    """During training project only loss-bearing positions in a vocab-parallel LM head."""
+
+    text_embedding_reduce_scatter: bool = False
+    """Fuse the text-only embedding reduction and sequence-parallel scatter."""
+
+    retained_swiglu_recompute_stages: Optional[List[int]] = None
+    """Pipeline stages that checkpoint SwiGLU on layers retained by block recomputation."""
+
     gdn_gated_output_norm_fusion: bool = False
     """Fuse GatedDeltaNet output RMSNorm and SiLU gating with a Triton kernel."""
 
