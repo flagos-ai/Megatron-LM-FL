@@ -18,6 +18,19 @@ from megatron.core.utils import PARAM_READY_CALLBACK_ATTR, ensure_params_ready
 from tests.unit_tests.test_utilities import Utils
 
 
+def test_supervised_token_lm_head_rejects_overlap_param_gather():
+    config = TransformerConfig(
+        num_layers=1, hidden_size=128, num_attention_heads=4, supervised_token_lm_head=True
+    )
+    ddp_config = DistributedDataParallelConfig(
+        use_distributed_optimizer=True, overlap_grad_reduce=True, overlap_param_gather=True
+    )
+    with pytest.raises(
+        ValueError, match="supervised_token_lm_head is incompatible with overlap_param_gather"
+    ):
+        DistributedDataParallel(config, ddp_config, torch.nn.Linear(4, 4))
+
+
 # Test model for testing DDP
 class TestModel(torch.nn.Module):
     def __init__(self, input_dim, output_dim):
