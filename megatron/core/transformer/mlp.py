@@ -233,6 +233,7 @@ class MLP(MegatronModule):
         else:
             self.activation_func = self.config.activation_func
 
+        self.checkpoint_swiglu = False
         self.linear_fc2 = submodules.linear_fc2(
             not_none(self.config.ffn_hidden_size),
             not_none(
@@ -258,6 +259,24 @@ class MLP(MegatronModule):
         intermediate_parallel, bias_parallel = apply_module(self.linear_fc1)(hidden_states)
         nvtx_range_pop(suffix="linear_fc1")
 
+        activation_checkpoint = None
+        if self.checkpoint_swiglu and torch.is_grad_enabled():
+            from megatron.core.tensor_parallel.random import CheckpointWithoutOutput
+
+            if not (
+                self.config.bias_activation_fusion
+                and self.config.gated_linear_unit
+                and self.activation_func == F.silu
+                and not self.config.use_te_activation_func
+                and per_token_scale is None
+                and bias_parallel is None
+                and not self.config.activation_func_fp8_input_store
+                and not self.config.cpu_offloading
+            ):
+                raise ValueError(
+                    "Retained SwiGLU checkpointing requires a dense, bias-free fused SwiGLU MLP"
+                )
+            activation_checkpoint = CheckpointWithoutOutput()
         nvtx_range_push(suffix="activation")
         if self.config.use_te_activation_func:
             if bias_parallel is not None:
@@ -299,6 +318,16 @@ class MLP(MegatronModule):
                     else:
                         assert self.config.add_bias_linear is True
                         intermediate_parallel = bias_gelu_impl(intermediate_parallel, bias_parallel)
+                elif activation_checkpoint is not None:
+
+                    def activate(x):
+                        return bias_swiglu_impl(
+                            x, None, False, False, self.config.activation_func_clamp_value
+                        )
+
+                    intermediate_parallel = activation_checkpoint.checkpoint(
+                        activate, intermediate_parallel
+                    )
                 elif self.activation_func == F.silu and self.config.gated_linear_unit:
                     intermediate_parallel = bias_swiglu_impl(
                         intermediate_parallel,
@@ -342,6 +371,8 @@ class MLP(MegatronModule):
             cast(torch.Tensor, intermediate_parallel)
         )
         nvtx_range_pop(suffix="linear_fc2")
+        if activation_checkpoint is not None:
+            activation_checkpoint.discard_output_and_register_recompute(output)
 
         if per_token_scale is not None and output_bias is not None:
             # if this MLP is an expert, and bias is required, we add the bias to output directly
