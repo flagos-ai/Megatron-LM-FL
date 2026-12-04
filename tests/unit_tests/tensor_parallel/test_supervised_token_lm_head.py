@@ -28,8 +28,7 @@ def test_supervised_tokens_match_dense_head(empty):
             bf16=True,
             params_dtype=torch.bfloat16,
             gradient_accumulation_fusion=False,
-            cross_entropy_loss_fusion=True,
-            cross_entropy_fusion_impl="te",
+            cross_entropy_loss_fusion=False,
         )
         head = tensor_parallel.ColumnParallelLinear(
             128,

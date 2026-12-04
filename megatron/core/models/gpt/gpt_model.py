@@ -656,7 +656,8 @@ class GPTModel(LanguageModule):
         )
         # Hidden activations are sequence-major, labels and loss weights are batch-major.
         hidden = hidden.transpose(0, 1).reshape(-1, hidden.size(-1))
-        indices = loss_mask.reshape(-1).nonzero(as_tuple=True)[0]
+        positions = torch.arange(loss_mask.numel(), device=loss_mask.device)
+        indices = positions.masked_select(loss_mask.reshape(-1).bool())
         if indices.numel():
             rows = hidden.index_select(0, indices)
             targets = labels.reshape(-1).index_select(0, indices)
