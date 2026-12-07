@@ -636,6 +636,54 @@ class GPTModel(LanguageModule):
             mhc_multistream=mhc_multistream,  # FlagScale Modify
         )
 
+    def _supervised_token_loss(self, hidden_states, labels, loss_mask, weight):
+        """Project supervised rows and scatter token losses back to the original layout."""
+        head = self.output_layer
+        if (
+            not isinstance(head, tensor_parallel.ColumnParallelLinear)
+            or not head.sequence_parallel
+            or head.gather_output
+            or head.bias is not None
+            or self.config.defer_embedding_wgrad_compute
+            or self.config.mtp_num_layers
+        ):
+            raise ValueError(
+                "Supervised-token LM head requires a sequence-parallel vocabulary "
+                "projection without bias, deferred wgrad or MTP"
+            )
+        hidden = gather_from_sequence_parallel_region(
+            hidden_states, tensor_parallel_output_grad=True, group=self.pg_collection.tp
+        )
+        # Hidden activations are sequence-major, labels and loss weights are batch-major.
+        hidden = hidden.transpose(0, 1).reshape(-1, hidden.size(-1))
+        positions = torch.arange(loss_mask.numel(), device=loss_mask.device)
+        indices = positions.masked_select(loss_mask.reshape(-1).bool())
+        if indices.numel():
+            rows = hidden.index_select(0, indices)
+            targets = labels.reshape(-1).index_select(0, indices)
+        else:
+            # Keep every TP rank and the output weight in the backward graph.
+            rows = hidden[:1]
+            targets = labels.new_zeros(1)
+        logits = head._forward_impl(
+            input=rows.unsqueeze(1),
+            weight=head.weight if weight is None else weight,
+            bias=None,
+            gradient_accumulation_fusion=head.gradient_accumulation_fusion,
+            allreduce_dgrad=False,
+            sequence_parallel=False,
+            grad_output_buffer=None,
+            wgrad_deferral_limit=0,
+            tp_group=head.tp_group,
+        )
+        losses = self.compute_language_model_loss(targets.unsqueeze(0), self._scale_logits(logits))
+        result = losses.new_zeros(labels.numel())
+        if indices.numel():
+            result = result.index_copy(0, indices, losses.reshape(-1))
+        else:
+            result = result + losses.sum() * 0
+        return result.view_as(labels)
+
     def _postprocess(
         self,
         hidden_states,
@@ -726,6 +774,16 @@ class GPTModel(LanguageModule):
                     packed_seq_params=packed_seq_params,
                     scale_logits_fn=self._scale_logits if self.config.use_mup else None,
                 )
+        if (
+            self.config.supervised_token_lm_head
+            and self.training
+            and labels is not None
+            and loss_mask is not None
+            and output_processor is None
+            and not runtime_gather_output
+        ):
+            return self._supervised_token_loss(hidden_states, labels, loss_mask, output_weight)
+
         sequence_parallel_override = False
 
         if output_processor is not None:
