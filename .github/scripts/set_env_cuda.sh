@@ -86,7 +86,7 @@ setup_unit_environment() {
   python3 -m pip install torch boto3 "${test_dependencies[@]}" --no-cache-dir
 
   install_nvrx
-  python3 -m pip install protobuf>=6.33.1
+  python3 -m pip install 'protobuf>=6.33.1'
   python3 -m pip install \
     git+https://github.com/NVIDIA-NeMo/Emerging-Optimizers.git@v0.2.0 \
     --no-cache-dir

@@ -6,8 +6,8 @@ hardware_name: cuda
 display_name: 'CUDA Tests'
 setup_script: .github/scripts/set_env_cuda.sh
 
-# CI image for online env
-ci_image: harbor.baai.ac.cn/flagscale/megatron-lm-fl:manual-20260828-cuda-dev
+# R6-validated TE-FL runtime with Megatron dependencies (20261204).
+ci_image: harbor.baai.ac.cn/flagos-dev/megatron-lm-fl:20261204@sha256:ba3739d9ca7b6915f9f842c9fb4cb497f46bfb1196b0c744c23cd9ca85a587bc
 
 # Runner labels for A100 node
 runner_labels:
@@ -69,7 +69,10 @@ test_matrix:
 
     # PR243-R6 (2026-12-04): precise ignores for the TE-FL CUDA stack, verified on
     # A100 with megatron-lm-fl:20261204 (R4v2/R5v4 evidence). Enables training/ssm/
-    # resharding groups by replacing their directory-level ignores above.
+    # resharding groups by replacing their directory-level ignores.
+    # Recovery: retest THD/CP after a TE/attention-backend update; packed MTP,
+    # FSDP and fusion cases after their respective fixes; msc after installing
+    # multistorageclient. Remove only the node IDs that pass the same setup.
     # --- transformer: padded-THD attention with cp>1 has no backend on SM80
     # (TE 2.17 stack; same family as the thd/packed entries further up) ---
       - tests/unit_tests/transformer/test_attention.py::test_parallel_attention_correctness[False-False-1-False-4-False-True]
@@ -898,41 +901,6 @@ test_matrix:
       #   this entry on each platform that can run it after adding
       #   coverage.
       - tests/unit_tests/rl/
-
-      # [not onboarded - transition: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
-      # Category: whole-group opt-out (directory-level ignore). This is a
-      # migration measure, not the target state: the unit-test architecture
-      # evolution plan splits this group into fine-grained subgroups first.
-      # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: split the group into fine-grained subgroups, delete
-      #   this entry on each platform that can run it after adding
-      #   coverage.
-
-      # [not onboarded - transition: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
-      # Category: whole-group opt-out (directory-level ignore). This is a
-      # migration measure, not the target state: the unit-test architecture
-      # evolution plan splits this group into fine-grained subgroups first.
-      # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: split the group into fine-grained subgroups, delete
-      #   this entry on each platform that can run it, and remove
-      #   megatron/core/ssm/ from coverage.omit in
-      #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator. coverage.omit is global: decide the denominator
-      #   policy first, because removing it changes every platform's
-      #   denominator even on platforms that still ignore the group.
-
-      # [not onboarded - transition: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
-      # Category: whole-group opt-out (directory-level ignore). This is a
-      # migration measure, not the target state: the unit-test architecture
-      # evolution plan splits this group into fine-grained subgroups first.
-      # Owner: to be registered during per-platform baseline calibration.
-      # Re-enable: split the group into fine-grained subgroups, delete
-      #   this entry on each platform that can run it, and remove
-      #   megatron/core/resharding/ from coverage.omit in
-      #   .flagcicd/project.yaml so the sources re-enter the coverage
-      #   denominator. coverage.omit is global: decide the denominator
-      #   policy first, because removing it changes every platform's
-      #   denominator even on platforms that still ignore the group.
 
       # [not onboarded - transition: export] Model-export tests are not onboarded or validated in this CI runtime yet.
       # Category: whole-group opt-out (directory-level ignore). This is a
