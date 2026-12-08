@@ -1746,7 +1746,6 @@ class TransformerConfig(ModelParallelConfig):
                 "attention_cp_layout='contiguous' is not yet supported with context parallelism."
             )
 
-
         if self.dsa_kernel_backend is None:
             self.dsa_kernel_backend = (
                 "cudnn" if self.experimental_attention_variant == "dsv4_hybrid" else "none"
