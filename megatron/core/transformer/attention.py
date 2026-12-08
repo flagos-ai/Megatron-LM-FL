@@ -11,6 +11,8 @@ from typing import Callable, Optional, Protocol, Tuple, Union
 import torch
 from torch import Tensor
 
+logger = logging.getLogger(__name__)
+
 from megatron.core import tensor_parallel
 from megatron.core.extensions.transformer_engine import HAVE_TE
 from megatron.core.inference.contexts import BaseInferenceContext
@@ -1188,7 +1190,7 @@ class Attention(MegatronModule, ABC):
                     tp_rank=tp_rank,
                     tp_size=tp_size,
                 )
-                print("flash sparse attention, setting fsa window sizes...")
+                logger.info("flash sparse attention, setting fsa window sizes...")
             local_window_sizes = self._fsa_cached_window_sizes
 
             # Context parallel routing
