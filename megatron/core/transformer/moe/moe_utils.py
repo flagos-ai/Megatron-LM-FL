@@ -131,17 +131,35 @@ def switch_load_balancing_loss_func(
         mask_expanded = padding_mask.unsqueeze(-1)
         probs = probs * mask_expanded
 
+    ######## FlagScale Begin ########
+    # Clamp only the normalization copy: retained routing counters must stay real.
+    if isinstance(total_num_tokens, torch.Tensor):
+        total_num_tokens = total_num_tokens.clamp_min(1)
+    else:
+        total_num_tokens = max(total_num_tokens, 1)
+    ######## FlagScale End ########
+
     if fused:
         if not HAVE_TE or fused_moe_aux_loss is None:
             raise ValueError("fused_moe_aux_loss is not available. Please install TE >= 2.7.0.")
-        return fused_moe_aux_loss(
+        ######## FlagScale Begin ########
+        # TE requires a host token count. Restore device-count normalization on
+        # GPU so padded/CP batches do not synchronize just to read this scalar.
+        device_count = isinstance(total_num_tokens, torch.Tensor) and total_num_tokens.is_cuda
+        reference_count = max(probs.size(0), 1) if device_count else total_num_tokens
+        aux_loss = fused_moe_aux_loss(
             probs=probs,
             tokens_per_expert=tokens_per_expert,
-            total_num_tokens=total_num_tokens,
+            total_num_tokens=reference_count,
             topk=topk,
             num_experts=num_experts,
             coeff=moe_aux_loss_coeff,
         )
+        if device_count:
+            normalization = (reference_count / total_num_tokens.float().reshape(())).square()
+            aux_loss = aux_loss * normalization.to(dtype=aux_loss.dtype)
+        return aux_loss
+        ######## FlagScale End ########
 
     aggregated_probs_per_expert = probs.sum(dim=0)
     aux_loss = torch.sum(aggregated_probs_per_expert * tokens_per_expert) * (
@@ -1361,8 +1379,13 @@ def get_align_size_for_quantization(config: TransformerConfig) -> int:
         return get_fp8_align_size(config.fp8_recipe)
     if config.fp4:
         return get_fp4_align_size(config.fp4_recipe)
-    # Only FP8 or FP4 requires padding. Defaults to 0.
-    return 0
+    # Align to 16 tokens for non-quantized modes. The DeepEP flex dispatcher
+    # relies on fused_permute_and_pad_with_probs (which requires align_size > 0)
+    # to pad each expert's token count to a multiple of align_size before grouped
+    # GEMM. Without this padding the cuBLASLt multi-stream grouped GEMM sees
+    # unaligned M dimensions, causing ~20% throughput regression in BF16 MoE
+    # training. See docs/deepep-throughput-regression-analysis.md for details.
+    return 16
 
 
 def skip_routed_expert_padding(config: TransformerConfig) -> bool:

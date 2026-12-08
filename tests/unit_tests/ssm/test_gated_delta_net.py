@@ -141,6 +141,23 @@ class TestGatedDeltaNet:
             output.dtype == hidden_states.dtype
         ), f"Output dtype {output.dtype=} mismatch with {hidden_states.dtype=}"
 
+    def test_gated_output_norm_fusion(self):
+        gdn = self.gdn
+        assert not gdn.config.gdn_gated_output_norm_fusion
+        shape = (1, 17, gdn.num_value_heads // gdn.tp_size // gdn.cp_size, gdn.value_head_dim)
+        x = torch.randn(shape, dtype=torch.bfloat16, device="cuda", requires_grad=True)
+        gate = torch.randn_like(x, requires_grad=True)
+        params = (x, gate, gdn.out_norm.weight)
+        reference = gdn._apply_gated_norm(x, gate)
+        dy = torch.randn_like(reference)
+        reference_grads = torch.autograd.grad(reference, params, dy)
+
+        gdn.config.gdn_gated_output_norm_fusion = True
+        result = gdn._apply_gated_norm(x, gate)
+        grads = torch.autograd.grad(result, params, dy)
+        for actual, expected in zip((result, *grads), (reference, *reference_grads)):
+            torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.02)
+
     def test_jit_compiled_helpers(self):
         import torch._dynamo
 
@@ -343,6 +360,21 @@ class TestGDNCuSeqlensResolve:
         actual = torch.tensor([0, 505, 1008], dtype=torch.int32)
         with pytest.raises(ValueError, match="must be divisible by cp_size"):
             mock_gdn._resolve_cu_seqlens(None, actual, 1008, "cu_seqlens_q", cp_size=2)
+
+    def test_cp1_boundary_cache_is_invalidated_on_mutation(self, mock_gdn):
+        from types import SimpleNamespace
+
+        q = torch.tensor([0, 8, 16], dtype=torch.int32)
+        kv = q.clone()
+        params = SimpleNamespace(
+            cu_seqlens_q=q, cu_seqlens_kv=kv, cu_seqlens_q_padded=None, cu_seqlens_kv_padded=None
+        )
+        mock_gdn.cp_size = 1
+        GatedDeltaNet._packed_boundaries(mock_gdn, params, 16)
+        assert GatedDeltaNet._packed_boundaries(mock_gdn, params, 16)[0] is q
+        kv[1] = 9
+        with pytest.raises(AssertionError, match="matching Q and KV"):
+            GatedDeltaNet._packed_boundaries(mock_gdn, params, 16)
 
     def test_cp1_still_validates_total(self, mock_gdn):
         mock_gdn.cp_size = 1
