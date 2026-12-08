@@ -193,6 +193,12 @@ test_groups:
   - core
 - name: inference
   description: Inference engine, inference parameters, and serving entry points.
+  # Inference tests are not onboarded on any platform yet (all platforms ignore
+  # tests/unit_tests/inference/). Restrict to nightly/manual to avoid blocking
+  # PR plans when inference source files change.
+  stages:
+  - nightly
+  - manual
   paths:
   - examples/inference/
   - megatron/core/inference/
