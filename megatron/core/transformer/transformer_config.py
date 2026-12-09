@@ -466,6 +466,9 @@ class TransformerConfig(ModelParallelConfig):
     path. FP32 uses a true FP32-output projection and is not compatible with the cuDNN DSA
     backend. The final index scores remain FP32 independently of this option."""
 
+    attention_cp_layout: Literal["zigzag", "contiguous"] = "zigzag"
+    """Physical attention token layout; DSv4 static CP uses contiguous shards."""
+
     ####################
     # linear attention
     ####################
@@ -475,6 +478,18 @@ class TransformerConfig(ModelParallelConfig):
     Accepts either:
     - An integer N: Represents a (N-1):N ratio, meaning (N-1) LA layers for every 1 SDPA layer
     - A list that defines a custom pattern, e.g.: [1,1,1,0,1,1,1,0,1,1,1,0]"""
+
+    supervised_token_lm_head: bool = False
+    """During training project only loss-bearing positions in a vocab-parallel LM head."""
+
+    text_embedding_reduce_scatter: bool = False
+    """Fuse the text-only embedding reduction and sequence-parallel scatter."""
+
+    retained_swiglu_recompute_stages: Optional[List[int]] = None
+    """Pipeline stages that checkpoint SwiGLU on layers retained by block recomputation."""
+
+    gdn_gated_output_norm_fusion: bool = False
+    """Fuse GatedDeltaNet output RMSNorm and SiLU gating with a Triton kernel."""
 
     linear_conv_kernel_dim: Optional[int] = 4
     """Conv kernel dimension for the gated delta net."""
@@ -1395,6 +1410,15 @@ class TransformerConfig(ModelParallelConfig):
         """
         super().__post_init__()
 
+        if (
+            self.context_parallel_size > 1
+            and self.attention_cp_layout == "contiguous"
+            and self.experimental_attention_variant != "dsv4_hybrid"
+        ):
+            raise ValueError(
+                "attention_cp_layout='contiguous' is not yet supported with context parallelism."
+            )
+
         if self.dsa_kernel_backend is None:
             self.dsa_kernel_backend = (
                 "cudnn" if self.experimental_attention_variant == "dsv4_hybrid" else "none"
@@ -1470,6 +1494,12 @@ class TransformerConfig(ModelParallelConfig):
                 "Use dsa_kernel_backend='none'."
             )
 
+        if (
+            self.gdn_gated_output_norm_fusion
+            and self.experimental_attention_variant != "gated_delta_net"
+        ):
+            raise ValueError("gdn_gated_output_norm_fusion requires gated_delta_net attention.")
+
         if self.experimental_attention_variant == "gated_delta_net":
             assert (
                 self.linear_attention_freq is not None
@@ -1509,6 +1539,15 @@ class TransformerConfig(ModelParallelConfig):
         ######## FlagScale Begin ########
         elif self.experimental_attention_variant == "dsa":
             _validate_dsa_kernel_backend_dependencies(self.dsa_kernel_backend)
+            if self.dsa_indexer_topk_freq < 1:
+                raise ValueError(
+                    f"dsa_indexer_topk_freq must be positive, got {self.dsa_indexer_topk_freq}."
+                )
+            if self.dsa_indexer_skip_topk_offset < 0:
+                raise ValueError(
+                    "dsa_indexer_skip_topk_offset must be non-negative, got "
+                    f"{self.dsa_indexer_skip_topk_offset}."
+                )
             # Expand indexer_type_rule into indexer_types list
             if self.indexer_type_rule is not None and self.indexer_types is None:
                 self.indexer_types = self._parse_indexer_type_rule(
@@ -1540,6 +1579,12 @@ class TransformerConfig(ModelParallelConfig):
             assert (
                 self.tensor_model_parallel_size == 1
             ), "DSv4 Hybrid Attention only supports TP size 1."
+            if self.context_parallel_size > 1 and self.attention_cp_layout != "contiguous":
+                raise ValueError(
+                    "DSv4 context parallelism requires attention_cp_layout='contiguous'."
+                )
+            if self.hybrid_context_parallel:
+                raise ValueError("DSv4 dynamic context parallelism is not supported yet.")
             assert not self.qk_clip, "QK clipping is not supported with DSv4 Hybrid Attention."
             _validate_dsa_kernel_backend_dependencies(self.dsa_kernel_backend)
             if self.dsa_kernel_backend == "cudnn":
@@ -2797,7 +2842,7 @@ class TransformerConfig(ModelParallelConfig):
                         "full-iteration CUDA graphs"
                     )
 
-        if self.moe_token_dispatcher_type in ["allgather"]:
+        if self.num_moe_experts is not None and self.moe_token_dispatcher_type in ["allgather"]:
             if self.variable_seq_lengths is True:
                 raise ValueError(
                     f"Token dispatcher type: {self.moe_token_dispatcher_type} does not support "
@@ -2986,6 +3031,24 @@ class TransformerConfig(ModelParallelConfig):
             assert not self.use_kitchen
 
         if self.experimental_attention_variant == "dsa":
+            dsa_index_sharing = (
+                any(kind == "shared" for kind in self.indexer_types)
+                if self.indexer_types is not None
+                else self.dsa_indexer_topk_freq > 1
+            )
+            # TODO: Remove this guard and the matching test skip after per-microbatch
+            # index-sharing isolation is integrated here and output/gradient parity passes
+            # with seq_len > top-k and multiple outstanding microbatches.
+            # Upstream tracking: https://github.com/NVIDIA/Megatron-LM/pull/7107
+            assert not (
+                dsa_index_sharing
+                and self.recompute_granularity == "selective"
+                and "core_attn" in self.recompute_modules
+            ), (
+                "DSA index sharing with selective core_attn recomputation is not supported: "
+                "shared top-k indices can be overwritten by another microbatch. "
+                "Disable index sharing or use full recomputation."
+            )
             if self.context_parallel_size > 1:
                 cp_comm_types = (
                     self.cp_comm_type
@@ -3119,6 +3182,10 @@ class MLATransformerConfig(TransformerConfig):
     """Rank of Key and Value tensors' low rank representation.
        This is not used for DSv4 Hybrid Attention and will be overridden automatically."""
 
+    attention_latent_norm_epsilon: float | None = None
+    """Epsilon for the primary query and key-value latent norms in attention.
+       If unset, inherit ``layernorm_epsilon`` for backward compatibility."""
+
     qk_head_dim: int = 128
     """Dimension of the head in the QK projection. q_head_dim = qk_head_dim + qk_pos_emb_head_dim
        This is not used for DSv4 Hybrid Attention and will be overridden automatically."""
@@ -3178,6 +3245,9 @@ class MLATransformerConfig(TransformerConfig):
 
     def __post_init__(self):
         super().__post_init__()
+        if self.attention_latent_norm_epsilon is None:
+            self.attention_latent_norm_epsilon = self.layernorm_epsilon
+
         ######## FlagScale Begin ########
         if (
             self.multi_latent_attention
@@ -3201,6 +3271,13 @@ class MLATransformerConfig(TransformerConfig):
                 logging.WARNING,
                 f"DSv4 hybrid mode is enabled, deriving qk_head_dim and kv_lora_rank from "
                 f"v_head_dim and qk_pos_emb_head_dim",
+            )
+            assert self.o_groups > 0, "DSv4 hybrid mode requires o_groups to be positive."
+            assert self.o_lora_rank > 0, "DSv4 hybrid mode requires o_lora_rank to be positive."
+            assert (
+                self.num_attention_heads * self.v_head_dim
+            ) % self.o_groups == 0, (
+                "num_attention_heads * v_head_dim must be divisible by o_groups."
             )
             derived = self.v_head_dim - self.qk_pos_emb_head_dim
             self.qk_head_dim = derived

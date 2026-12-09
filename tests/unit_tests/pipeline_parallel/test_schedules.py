@@ -1,6 +1,7 @@
 # Copyright (c) 2025, NVIDIA CORPORATION.  All rights reserved.
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -768,3 +769,50 @@ def test_forward_backward_no_pipelining_with_custom_pgs(mocker):
         assert l['loss_reduced'] == expected['loss_reduced']
 
     Utils.destroy_model_parallel()
+
+
+######## FlagScale Begin ########
+@pytest.mark.parametrize("per_token", [False, True])
+@pytest.mark.parametrize("cp_size", [1, 2])
+@pytest.mark.parametrize("variant", ["dsa", "dsv4_hybrid"])
+def test_dsa_aux_gradient_scaling_with_context_parallel(per_token, cp_size, variant):
+    from megatron.core.transformer.experimental_attention_variant.dsa import (
+        DSAIndexerLossAutoScaler,
+    )
+
+    config = SimpleNamespace(
+        timers=None,
+        calculate_per_token_loss=per_token,
+        experimental_attention_variant=variant,
+        dsa_indexer_loss_coeff=1.0,
+        grad_scale_func=None,
+    )
+    activation = torch.ones(1, device="cpu", requires_grad=True)
+    aux_loss = torch.ones((), device="cpu", requires_grad=True)
+    output = DSAIndexerLossAutoScaler.apply(activation, aux_loss)
+    old_scale = DSAIndexerLossAutoScaler.main_loss_backward_scale
+    DSAIndexerLossAutoScaler.main_loss_backward_scale = None
+    try:
+        output, _ = schedule.forward_step_calc_loss(
+            model=SimpleNamespace(),
+            output_tensor=output,
+            loss_func=None,
+            config=config,
+            vp_stage=None,
+            collect_non_loss_data=False,
+            num_microbatches=4,
+            forward_data_store=[],
+            cp_group_size=cp_size,
+            is_last_stage=True,
+        )
+        output.sum().backward()
+        # DSA uses a local mean. Packed CSA uses a global denominator before DDP averaging.
+        cp_scale = cp_size if variant == "dsv4_hybrid" else 1
+        torch.testing.assert_close(
+            aux_loss.grad, aux_loss.new_tensor(1.0 if per_token else cp_scale / 4)
+        )
+    finally:
+        DSAIndexerLossAutoScaler.main_loss_backward_scale = old_scale
+
+
+######## FlagScale End ########

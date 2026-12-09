@@ -6,6 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 import logging
+import os
 from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple, Union
 
@@ -208,7 +209,11 @@ class GatedDeltaNet(MegatronModule):
         setattr(self.A_log, "tensor_model_parallel", True)
         setattr(self.A_log, "partition_dim", 0)
 
-        if self.config.deterministic_mode:
+        # Opt in only after validating FLA reproducibility for the target workload.
+        if (
+            self.config.deterministic_mode
+            and os.environ.get("MEGATRON_DETERMINISTIC_USE_FLA", "0") != "1"
+        ):
             self.gated_delta_rule = torch_chunk_gated_delta_rule
         else:
             self.gated_delta_rule = chunk_gated_delta_rule
@@ -308,25 +313,7 @@ class GatedDeltaNet(MegatronModule):
                 not self.config.deterministic_mode
             ), "Packed sequence does not support deterministic mode."
 
-            # Resolve cu_seqlens with alignment padding handling.
-            cu_seqlens_q = self._resolve_cu_seqlens(
-                packed_seq_params.cu_seqlens_q_padded,
-                packed_seq_params.cu_seqlens_q,
-                seq_len,
-                "cu_seqlens_q",
-                cp_size=self.cp_size,
-            )
-            cu_seqlens_kv = self._resolve_cu_seqlens(
-                packed_seq_params.cu_seqlens_kv_padded,
-                packed_seq_params.cu_seqlens_kv,
-                seq_len,
-                "cu_seqlens_kv",
-                cp_size=self.cp_size,
-            )
-            assert torch.equal(cu_seqlens_q, cu_seqlens_kv), (
-                "Currently only support cu_seqlens_q equals to cu_seqlens_kv, "
-                f"but got {cu_seqlens_q=} and {cu_seqlens_kv=}"
-            )
+            cu_seqlens_q, cu_seqlens_kv = self._packed_boundaries(packed_seq_params, seq_len)
             num_packed_seqs = cu_seqlens_q.shape[0] - 1
             assert num_packed_seqs > 0, (
                 "Number of packed sequences must be greater than 0, "
@@ -342,7 +329,11 @@ class GatedDeltaNet(MegatronModule):
         nvtx_range_pop(suffix="in_proj")
 
         # CP All to All: CP to HP
-        if packed_seq_params is not None and packed_seq_params.qkv_format == 'thd':
+        if (
+            self.cp_size > 1
+            and packed_seq_params is not None
+            and packed_seq_params.qkv_format == 'thd'
+        ):
             unpacked_qkvzba = _unpack_sequence(qkvzba, cu_seqlens_q // self.cp_size, dim=0)
             outputs = []
             for qkvzba_i in unpacked_qkvzba:
@@ -421,7 +412,10 @@ class GatedDeltaNet(MegatronModule):
             if self.conv_bias
             else None
         )
-        if self.config.deterministic_mode:
+        if (
+            self.config.deterministic_mode
+            and os.environ.get("MEGATRON_DETERMINISTIC_USE_FLA", "0") != "1"
+        ):
             qkv = qkv.transpose(1, 2).contiguous()  # b, s, d -> b, d, s
             conv_out = F.conv1d(
                 input=qkv,  # Torch-native only accept [b, d, s] format input
@@ -488,7 +482,11 @@ class GatedDeltaNet(MegatronModule):
         norm_out = norm_out.transpose(0, 1).contiguous()
 
         # CP all to all: HP to CP
-        if packed_seq_params is not None and packed_seq_params.qkv_format == 'thd':
+        if (
+            self.cp_size > 1
+            and packed_seq_params is not None
+            and packed_seq_params.qkv_format == 'thd'
+        ):
             unpacked_norm_out = _unpack_sequence(norm_out, cu_seqlens_q, dim=0)
             outputs = []
             for norm_out_i in unpacked_norm_out:
@@ -509,8 +507,18 @@ class GatedDeltaNet(MegatronModule):
 
         return out, out_bias
 
-    @jit_fuser
     def _apply_gated_norm(self, x, gate):
+        if self.config.gdn_gated_output_norm_fusion:
+            from megatron.core.fusions.fused_gated_norm import fused_gated_norm, validate_gated_norm
+
+            validate_gated_norm(self, x, gate)
+            norm = self.out_norm
+            output = fused_gated_norm(x, gate, norm.weight, norm.eps, norm.zero_centered_gamma)
+            return output.reshape(-1, output.shape[-1])
+        return self._apply_gated_norm_unfused(x, gate)
+
+    @jit_fuser
+    def _apply_gated_norm_unfused(self, x, gate):
         # Output Norm
         x_dtype = x.dtype
         x = x.reshape(-1, x.shape[-1])
@@ -571,6 +579,25 @@ class GatedDeltaNet(MegatronModule):
         g = -A_log_local_cp.exp() * F.softplus(alpha.float() + dt_bias_local_cp)  # In fp32
         beta = beta.sigmoid()
         return g, beta
+
+    def _packed_boundaries(self, params, seq_len):
+        """Validate once per packed batch in CP1, including after in-place boundary edits."""
+        q = params.cu_seqlens_q_padded
+        kv = params.cu_seqlens_kv_padded
+        q = params.cu_seqlens_q if q is None else q
+        kv = params.cu_seqlens_kv if kv is None else kv
+        cacheable = self.cp_size == 1 and not q.is_inference() and not kv.is_inference()
+        if cacheable:
+            versions = (q._version, kv._version, seq_len)
+            cache = getattr(params, "_gdn_validated_boundaries", None)
+            if cache is not None and cache[0] is q and cache[1] is kv and cache[2] == versions:
+                return q, kv
+        q = self._resolve_cu_seqlens(q, None, seq_len, "cu_seqlens_q", self.cp_size)
+        kv = self._resolve_cu_seqlens(kv, None, seq_len, "cu_seqlens_kv", self.cp_size)
+        assert torch.equal(q, kv), "GDN requires matching Q and KV boundaries"
+        if cacheable:
+            params._gdn_validated_boundaries = (q, kv, versions)
+        return q, kv
 
     def _resolve_cu_seqlens(
         self, cu_seqlens_padded, cu_seqlens_actual, total_seq_len, name, cp_size: int = 1
