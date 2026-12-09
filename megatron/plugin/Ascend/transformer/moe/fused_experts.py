@@ -7,7 +7,7 @@ import torch.distributed as dist
 from megatron.core.tensor_parallel import all_to_all
 from megatron.core.transformer.moe.experts import TEGroupedMLP
 from megatron.core.transformer.moe.moe_layer import MoELayer
-from megatron.core.transformer.moe.moe_utils import permute, sort_chunks_by_idxs
+from megatron.core.transformer.moe.moe_utils import sort_chunks_by_idxs
 from megatron.core.transformer.moe.token_dispatcher import MoEAlltoAllTokenDispatcher
 from megatron.core.utils import ensure_params_ready
 
@@ -58,91 +58,18 @@ def _supported(layer, x):
     )
 
 
-class _ReorderProbabilities(torch.autograd.Function):
-    """Differentiate a bijective expert-column permutation with its inverse."""
-
-    @staticmethod
-    def forward(ctx, probs, columns, inverse):
-        ctx.save_for_backward(inverse)
-        return probs.index_select(1, columns)
-
-    @staticmethod
-    def backward(ctx, grad):
-        (inverse,) = ctx.saved_tensors
-        return grad.index_select(1, inverse), None, None
-
-
 def preprocess(self, hidden_states, probs, routing_map):
-    """Enable round scheduling only after the whole layer and EP group agree."""
+    """Collect MC2 routing counts when the layer and EP group support fusion."""
     dispatcher = self.token_dispatcher
-    dispatcher._npu_moe_schedule = _supports_group(self, hidden_states)
+    dispatcher._npu_moe_collect_counts = _supports_group(self, hidden_states)
     return MoELayer.preprocess.__wrapped__(self, hidden_states, probs, routing_map)
-
-
-def dispatch_preprocess(self, hidden_states, routing_map, probs):
-    """Write the first token permutation directly in native MC2 round order."""
-    self._npu_moe_expert_order = None
-    if not getattr(self, "_npu_moe_schedule", False):
-        return MoEAlltoAllTokenDispatcher.dispatch_preprocess.__wrapped__(
-            self, hidden_states, routing_map, probs
-        )
-    tokens_per_expert = self.preprocess(routing_map)
-    for point in (
-        "before_permutation_1",
-        "before_ep_alltoall",
-        "before_permutation_2",
-        "before_finish",
-    ):
-        tokens_per_expert = self._maybe_dtoh_and_synchronize(point, tokens_per_expert)
-    counts = getattr(self, "_npu_moe_counts", None)
-    if counts is None:
-        raise RuntimeError("MC2 dispatch requires globally gathered expert counts from preprocess.")
-    counts = counts.reshape(self.ep_size, self.num_experts)
-    ordered_probs = probs
-    self.routing_map = routing_map
-    self.tokens_per_expert = tokens_per_expert
-    from transformer_engine.plugin.core.backends.vendor.npu import npu
-
-    counts_supported = npu.supports_moe_counts(
-        counts, hidden_states.size(-1), hidden_states.element_size()
-    )
-    if counts_supported:
-        orders = (
-            counts.sum(0)
-            .reshape(self.ep_size, self.num_local_experts)
-            .argsort(dim=1, descending=True, stable=True)
-        )
-        columns = (orders + torch.arange(self.ep_size)[:, None] * self.num_local_experts).flatten()
-        local_order = orders[self.ep_rank]
-        self._npu_moe_counts = counts.index_select(1, columns)
-        self._npu_moe_expert_order = (local_order.tolist(), local_order.to(hidden_states.device))
-        inverse = columns.argsort().to(hidden_states.device)
-        columns = columns.to(hidden_states.device)
-        self.routing_map = routing_map.index_select(1, columns)
-        ordered_probs = _ReorderProbabilities.apply(probs, columns, inverse)
-        self.tokens_per_expert = tokens_per_expert.index_select(0, local_order)
-    self.hidden_shape = hidden_states.shape
-    hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
-    self.hidden_shape_before_permute = hidden_states.shape
-    self.probs = probs
-    if self.shared_experts is not None:
-        self.shared_experts.pre_forward_comm(hidden_states.view(self.hidden_shape))
-    output, permuted_probs, mapping, _, _ = permute(
-        hidden_states,
-        self.routing_map,
-        probs=ordered_probs,
-        num_out_tokens=self.num_out_tokens,
-        fused=self.config.moe_permute_fusion,
-    )
-    self.reversed_local_input_permutation_mapping = mapping
-    return output, permuted_probs
 
 
 def gather_tokens_per_expert(self, counts):
     """Copy existing global counts on the dispatcher's metadata stream."""
     gathered = MoEAlltoAllTokenDispatcher._gather_tokens_per_expert.__wrapped__(self, counts)
     self._npu_moe_counts = None
-    if counts.device.type == "npu" and getattr(self, "_npu_moe_schedule", False):
+    if counts.device.type == "npu" and getattr(self, "_npu_moe_collect_counts", False):
         stream = self.cuda_dtoh_stream
         stream.wait_stream(torch.npu.current_stream())
         with torch.npu.stream(stream):
@@ -179,12 +106,11 @@ def _supports_group(layer, x):
     return cached[1] and _supported(layer, x)
 
 
-def _weights(linear, order=None):
+def _weights(linear):
     ensure_params_ready(linear.parameters(recurse=False))
     if getattr(linear, "_mg_dense_grouped_weight", False):
-        return linear.weight if order is None else linear.weight.index_select(0, order[1])
-    weights = tuple(linear._get_weight_tensors())
-    return weights if order is None else tuple(weights[i] for i in order[0])
+        return linear.weight
+    return tuple(linear._get_weight_tensors())
 
 
 def compute_experts(self, hidden_states, probs):
@@ -193,14 +119,13 @@ def compute_experts(self, hidden_states, probs):
         return MoELayer.compute_experts.__wrapped__(self, hidden_states, probs)
 
     from transformer_engine.plugin import tefl
+    from transformer_engine.plugin.core.backends.vendor.npu import npu
 
+    tokens_per_expert = dispatcher._maybe_dtoh_and_synchronize(
+        "before_ep_alltoall", dispatcher.tokens_per_expert
+    )
     counts = dispatcher._npu_moe_counts.reshape(dispatcher.ep_size, dispatcher.num_experts)
-    tokens_per_expert = dispatcher.tokens_per_expert
-    for point in ("before_ep_alltoall", "before_permutation_2", "before_finish"):
-        tokens_per_expert = dispatcher._maybe_dtoh_and_synchronize(point, tokens_per_expert)
-    dispatcher.tokens_per_expert = tokens_per_expert
-    # Only a supported count matrix receives an expert order during dispatch.
-    if dispatcher._npu_moe_expert_order is None:
+    if not npu.supports_moe_counts(counts, hidden_states.size(-1), hidden_states.element_size()):
         if getattr(self, "_npu_moe_mc2_logged", None) is not False:
             logging.getLogger(__name__).warning(
                 "NPU_MOE_MC2 fallback: unsupported collective size (max expert count=%s); layer=%s",
@@ -210,8 +135,8 @@ def compute_experts(self, hidden_states, probs):
         self._npu_moe_mc2_logged = False
         return MoELayer.compute_experts.__wrapped__(self, hidden_states, probs)
     send_counts = counts[dispatcher.ep_rank].tolist()
-    recv_counts = counts[:, dispatcher.local_expert_indices].reshape(-1).tolist()
-    sizes = torch.tensor(recv_counts, dtype=torch.int64).reshape(-1, dispatcher.num_local_experts)
+    local_counts = counts[:, dispatcher.local_expert_indices].reshape(-1)
+    recv_counts = local_counts.tolist()
     dispatcher.tokens_per_expert = None
     shared = dispatcher.shared_experts
     if shared is not None:
@@ -229,23 +154,17 @@ def compute_experts(self, hidden_states, probs):
         fuse_probs = self.config.moe_permute_fusion and global_probs.dtype == torch.float32
         global_probs, _ = sort_chunks_by_idxs(
             global_probs[:, None] if fuse_probs else global_probs,
-            sizes.reshape(-1).to(global_probs.device) if fuse_probs else sizes.reshape(-1),
+            dispatcher.num_global_tokens_per_local_expert.ravel() if fuse_probs else local_counts,
             dispatcher.sort_input_by_local_experts,
             fused=fuse_probs,
         )
         if fuse_probs:
             global_probs = global_probs[:, 0]
 
-    order = getattr(dispatcher, "_npu_moe_expert_order", None)
-
     def fc1(x, _splits):
         return (
             tefl.moe_alltoallv_grouped_matmul(
-                x,
-                _weights(self.experts.linear_fc1, order),
-                dispatcher.ep_group,
-                send_counts,
-                recv_counts,
+                x, _weights(self.experts.linear_fc1), dispatcher.ep_group, send_counts, recv_counts
             ),
             None,
         )
@@ -253,11 +172,7 @@ def compute_experts(self, hidden_states, probs):
     def fc2(x, _splits):
         return (
             tefl.moe_grouped_matmul_alltoallv(
-                x,
-                _weights(self.experts.linear_fc2, order),
-                dispatcher.ep_group,
-                send_counts,
-                recv_counts,
+                x, _weights(self.experts.linear_fc2), dispatcher.ep_group, send_counts, recv_counts
             ),
             None,
         )
