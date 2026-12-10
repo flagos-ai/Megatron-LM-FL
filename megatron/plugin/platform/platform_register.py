@@ -23,7 +23,7 @@ def register_platforms() -> None:
     if platform_cuda.is_available():
         PLATFORMS["cuda"] = platform_cuda # use lower keys: cuda
         print(f"Megatron-LM-FL Platform: cuda Registered")
-    
+
     # Register MUSA Platform
     from .platform_musa import PlatformMUSA
     platform_musa = PlatformMUSA()
@@ -37,3 +37,32 @@ def register_platforms() -> None:
     if platform_txda.is_available():
         PLATFORMS["txda"] = platform_txda # use lower keys: txda
         print(f"Megatron-LM-FL Platform: txda Registered")
+
+    # Register NPU Platform
+    from .platform_npu import PlatformNPU, registry_patch
+    platform_npu = PlatformNPU()
+    if platform_npu.is_available():
+        PLATFORMS["npu"] = platform_npu # use lower keys: npu
+        registry_patch()
+        print(f"Megatron-LM-FL Platform: npu Registered")
+
+    # Register ENFLAME Platform
+    from .platform_enflame import PlatformENFLAME
+    platform_enflame = PlatformENFLAME()
+    if platform_enflame.is_available():
+        PLATFORMS["enflame"] = platform_enflame # use lower keys: enflame
+        print(f"Megatron-LM-FL Platform: enflame Registered")
+
+    # Register KunLunXin Platform
+    from .platform_kunlunxin import PlatformKunLunXin
+    platform_kunlunxin = PlatformKunLunXin()
+    if platform_kunlunxin.is_available():
+        PLATFORMS["kunlunxin"] = platform_kunlunxin
+        print(f"Megatron-LM-FL Platform: kunlunxin Registered")
+
+    # Register SUPA Platform
+    from .platform_supa import PlatformSUPA
+    platform_supa = PlatformSUPA()
+    if platform_supa.is_available():
+        PLATFORMS["supa"] = platform_supa
+        print(f"Megatron-LM-FL Platform: supa Registered")

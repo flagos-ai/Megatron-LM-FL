@@ -14,18 +14,22 @@ from megatron.core.pipeline_parallel.fine_grained_activation_offload import (
     FineGrainedActivationOffloadingInterface as off_interface,
 )
 from megatron.core.pipeline_parallel.utils import ScheduleNode, make_viewless
-from megatron.core.transformer.enums import CudaGraphScope
+from megatron.core.transformer.enums import CudaGraphModule
+from megatron.core.transformer.hyper_connection import learned_output_contract  # FlagScale Modify
 from megatron.core.transformer.module import GraphableMegatronModule, float16_to_fp32
 from megatron.core.transformer.moe.moe_layer import MoELayer
 from megatron.core.transformer.multi_token_prediction import (
     MultiTokenPredictionLayer,
     get_mtp_layer_offset,
 )
+from megatron.core.transformer.transformer_layer import (
+    HyperConnectionTransformerLayer,  # FlagScale Modify
+)
 from megatron.core.transformer.transformer_layer import TransformerLayer, make_viewless_tensor
 from megatron.core.typed_torch import apply_module, copy_signature
 from megatron.core.utils import internal_api
 
-########## FlagScale Begin ##########
+######## FlagScale Begin ########
 from megatron.plugin.platform import get_platform
 from megatron.plugin.profile import (
     bwd_record_pair,
@@ -35,7 +39,7 @@ from megatron.plugin.profile import (
 )
 
 cur_platform = get_platform()
-########## FlagScale End ##########
+######## FlagScale End ########
 
 
 def weak_method(method):
@@ -105,7 +109,7 @@ def should_free_input(name, is_moe, config, num_local_experts):
         # If moe_preprocess is in cuda graph scope, tokens and probs are fixed size tensors,
         # so they cannot be freed.
         "moe_dispatch": not (enable_deepep or enable_hybridep)
-        and (CudaGraphScope.moe_preprocess not in config.cuda_graph_scope),
+        and (CudaGraphModule.moe_preprocess not in config.cuda_graph_modules),
     }
 
     return free_input_nodes.get(name, False)
@@ -156,6 +160,14 @@ class PreProcessNode(ScheduleNode):
         if not self.gpt_model.pre_process:
             self.chunk_state.decoder_input = self.gpt_model.decoder.input_tensor
         # Run GPTModel._preprocess
+        ######## FlagScale Begin ########
+        preproc_output = self.gpt_model._preprocess(
+            input_ids=self.chunk_state.input_ids,
+            position_ids=self.chunk_state.position_ids,
+            decoder_input=self.chunk_state.decoder_input,
+            packed_seq_params=self.chunk_state.packed_seq_params,
+            padding_mask=self.chunk_state.padding_mask,
+        )
         (
             decoder_input,
             rotary_pos_emb,
@@ -163,13 +175,9 @@ class PreProcessNode(ScheduleNode):
             rotary_pos_sin,
             sequence_len_offset,
             padding_mask,
-        ) = self.gpt_model._preprocess(
-            input_ids=self.chunk_state.input_ids,
-            position_ids=self.chunk_state.position_ids,
-            decoder_input=self.chunk_state.decoder_input,
-            packed_seq_params=self.chunk_state.packed_seq_params,
-            padding_mask=self.chunk_state.padding_mask,
-        )
+        ) = preproc_output[:6]
+        rotary_pos_cos_sin = preproc_output[6] if len(preproc_output) == 7 else None
+        ######## FlagScale End ########
 
         # Saved for later use
         self.chunk_state.decoder_input = decoder_input
@@ -178,6 +186,7 @@ class PreProcessNode(ScheduleNode):
         self.chunk_state.rotary_pos_sin = rotary_pos_sin
         self.chunk_state.sequence_len_offset = sequence_len_offset
         self.chunk_state.padding_mask = padding_mask
+        self.chunk_state.rotary_pos_cos_sin = rotary_pos_cos_sin  # FlagScale Modify
         return decoder_input
 
 
@@ -240,6 +249,8 @@ class PostProcessNode(ScheduleNode):
             sequence_len_offset=self.chunk_state.sequence_len_offset,
             runtime_gather_output=self.chunk_state.runtime_gather_output,
             extra_block_kwargs=self.chunk_state.extra_block_kwargs,
+            output_processor=self.chunk_state.output_processor,
+            output_processor_context=self.chunk_state.output_processor_context,
         )
 
         # For now, 1f1b only supports fp16 module
@@ -277,13 +288,16 @@ class TransformerLayerNode(ScheduleNode):
             bwd_dw_callables (list): List of weight gradient functions for the layer.
             extra_args (dict): Extra arguments for the node: is_moe, config.
         """
-        # determine whether to free input memory
+        # Determine whether to free input memory
         config = extra_args.get("config", None)
         assert config is not None, "model config must be passed to TransformerLayerNode."
         is_moe = extra_args.get("is_moe", False)
         num_local_experts = extra_args.get("num_local_experts", None)
         free_input = should_free_input(name, is_moe, config, num_local_experts)
         self.delay_wgrad_compute = extra_args.get("delay_wgrad_compute", False)
+
+        self.is_layer_first_node = None
+        self.is_layer_last_node = None
 
         super().__init__(
             weak_method(self.forward_impl),
@@ -299,6 +313,7 @@ class TransformerLayerNode(ScheduleNode):
         self.detached = tuple()
         self.before_detached = tuple()
         self.is_mtp = extra_args.get("is_mtp", False)
+        self.post_wgrad_grad_acc_hooks = None
 
         # Create flags to indicate first and last layer
         self.is_first_layer = extra_args.get("is_first_layer", False)
@@ -328,14 +343,22 @@ class TransformerLayerNode(ScheduleNode):
         detached_grad = tuple([e.grad for e in self.detached])
         grads = output_grad + detached_grad
         self.default_backward_func(outputs + self.before_detached, grads)
-        # release the output grad memory after backward finishes,
-        # except when delay_wgrad_comptue is enabled, the grad should be
-        # kept until all modules' backward_dw has been invoked.
-        if self.delay_wgrad_compute:
-            self.output_grads = grads
-            self.delay_grads_release = len(self.bwd_dw_callables) > 0
 
         # return grads for record stream
+        return grads
+
+    def forward(self, *inputs):
+        """Execute forward pass and corresponding hooks."""
+        output = super().forward(*inputs)
+        if self.is_layer_last_node:
+            self._post_forward_hook()
+        return output
+
+    def backward(self, *output_grad):
+        """Execute backward pass and corresponding hooks."""
+        grads = super().backward(*output_grad)
+        if not self.delay_wgrad_compute and self.is_layer_first_node:
+            self._post_backward_hook()
         return grads
 
     def backward_dw(self):
@@ -344,20 +367,53 @@ class TransformerLayerNode(ScheduleNode):
             return
         if isinstance(self.stream, Callable):
             self.stream = self.stream()
+        ######## FlagScale Begin ########
         with cur_platform.stream(self.stream):
-            cur_platform.range_push(f"{self.name} wgrad")
+            nvtx_msg = f"{self.name} wgrad"
+            cur_platform.range_push(nvtx_msg)
             for module in self.bwd_dw_callables:
                 module.backward_dw()
             cur_platform.range_pop()
+        ######## FlagScale End ########
 
-        # the output grad memory is last used in wgrad compute, should be safe to release.
-        assert self.delay_grads_release, "output grad memory should be valid before wgrad."
-        if self.manual_release_grads:
-            for tensor in self.output_grads:
-                tensor.untyped_storage().resize_(0)
-        self.output_grads = None
+        # Collecting gradient acc hooks if there is `post_wgrad_grad_acc_hook`
+        # attribute attached to param, o.w. the wgrad hook wouldn't be fired.
+        if self.post_wgrad_grad_acc_hooks is None:
+            self.post_wgrad_grad_acc_hooks = []
+            for module in self.bwd_dw_callables:
+                for param in module.parameters():
+                    # Collect hook only if the gradient is generated in current
+                    # TransformerLayerNode, because the grad_acc hook needs
+                    # to be executed right after `backward_dw` finishes.
+                    # For example: Shared expert's hook should be collected in
+                    # `attn` Node, even if the param belongs to `mlp` Node.
+                    if (
+                        getattr(param, "post_wgrad_grad_acc_hook", False)
+                        and param.requires_grad
+                        and param.grad is not None
+                    ):
+                        self.post_wgrad_grad_acc_hooks.append(param.post_wgrad_grad_acc_hook)
 
+        # Execute gradient accumulation hooks after wgrad compute.
+        if self.post_wgrad_grad_acc_hooks:
+            with torch.cuda.stream(self.stream):
+                for hook in self.post_wgrad_grad_acc_hooks:
+                    hook()
+
+        # Execute TransformerLayer backward hook.
+        if self.is_layer_first_node:
+            self._post_backward_hook()
         self.bwd_dw_callables = None
+
+    def set_post_forward_hook(self, hook):
+        """Register post_forward_hook at TransformerLayer level."""
+        self.is_layer_last_node = True
+        self._post_forward_hook = hook
+
+    def set_post_backward_hook(self, hook):
+        """Register post_backward_hook at TransformerLayer level."""
+        self.is_layer_first_node = True
+        self._post_backward_hook = hook
 
     def __del__(self):
         # Release reference as early as possible, this helps avoid memory leak.
@@ -391,22 +447,25 @@ class _BackwardDWWrapper:
         self.layer = layer
         self.graphed_backward_dw_callable = None
         self.attn_dw_callable = layer.self_attention.backward_dw
+        self.submodules = [layer.self_attention]
         if layer.is_moe_layer:
             self.shared_expert_dw_callable = partial(
                 layer.mlp.backward_dw, routed_experts=False, shared_experts=True
             )
+            if layer.mlp.use_shared_expert:
+                self.submodules.append(layer.mlp.shared_experts)
         else:
             self.shared_expert_dw_callable = None
-        self.cuda_graph_scope = layer.config.cuda_graph_scope
+        self.cuda_graph_modules = layer.config.cuda_graph_modules
 
     def backward_dw(self):
         """Execute weight gradients, skipping CUDA graphed components during replay."""
         is_replay = hasattr(self.layer, 'cuda_graphs') and self.layer.cuda_graphs
         if self.shared_expert_dw_callable is not None and (
-            not is_replay or CudaGraphScope.moe_router not in self.cuda_graph_scope
+            not is_replay or CudaGraphModule.moe_router not in self.cuda_graph_modules
         ):
             self.shared_expert_dw_callable()
-        if not is_replay or CudaGraphScope.attn not in self.cuda_graph_scope:
+        if not is_replay or CudaGraphModule.attn not in self.cuda_graph_modules:
             self.attn_dw_callable()
         if is_replay and self.graphed_backward_dw_callable is not None:
             self.graphed_backward_dw_callable()
@@ -415,6 +474,17 @@ class _BackwardDWWrapper:
     def set_graphed_backward_dw_callable(self, graphed_backward_dw_callable):
         """Store the CUDA graphed backward weight gradient callable."""
         self.graphed_backward_dw_callable = graphed_backward_dw_callable
+
+    def parameters(self):
+        """Returns an iterator over module parameters.
+
+        This method mimics the behavior of torch.nn.Module.parameters() by yielding
+        all parameters from the submodules managed by this wrapper. It is used to
+        collect parameters that require gradient computation during the backward pass.
+        """
+        for module in self.submodules:
+            for param in module.parameters():
+                yield param
 
 
 def build_transformer_layer_callables(layer: TransformerLayer):
@@ -475,7 +545,7 @@ def build_transformer_layer_callables(layer: TransformerLayer):
                 )
                 + hidden_states
             )
-        ########## FlagScale End ##########
+        ######## FlagScale End ########
 
         if (
             isinstance(layer, GraphableMegatronModule)
@@ -492,18 +562,24 @@ def build_transformer_layer_callables(layer: TransformerLayer):
                 rotary_pos_emb: Optional[Tensor] = None,
                 rotary_pos_cos: Optional[Tensor] = None,
                 rotary_pos_sin: Optional[Tensor] = None,
+                rotary_pos_cos_sin: Optional[Tensor] = None,  # FlagScale Modify
                 packed_seq_params: Optional[PackedSeqParams] = None,
                 sequence_len_offset: Optional[Tensor] = None,
+                input_ids: Optional[Tensor] = None,  # FlagScale Modify
             ):
+                ######## FlagScale Begin ########
                 hidden_states, _ = layer._forward_attention(
                     hidden_states=hidden_states,
                     attention_mask=attention_mask,
                     rotary_pos_emb=rotary_pos_emb,
                     rotary_pos_cos=rotary_pos_cos,
                     rotary_pos_sin=rotary_pos_sin,
+                    rotary_pos_cos_sin=rotary_pos_cos_sin,
                     packed_seq_params=packed_seq_params,
                     sequence_len_offset=sequence_len_offset,
+                    input_ids=input_ids,
                 )
+                ######## FlagScale End ########
                 if not isinstance(layer.mlp, MoELayer):
                     return hidden_states, None, None, None
                 if layer.recompute_pre_mlp_layernorm:
@@ -522,8 +598,25 @@ def build_transformer_layer_callables(layer: TransformerLayer):
                             hidden_states
                         )
 
+                # When using fused residual norm (e.g. TEFusedResidualRMSNorm),
+                # the layernorm returns (normalized_output, residual). Unpack
+                # and use the fused residual for the downstream BDA connection.
+                if isinstance(pre_mlp_layernorm_output, tuple):
+                    if len(pre_mlp_layernorm_output) != 2:
+                        raise ValueError(
+                            f"When the output of pre_mlp_layernorm is a tuple, it is "
+                            f"expected to have 2 elements (output, residual), but "
+                            f"got {len(pre_mlp_layernorm_output)}"
+                        )
+                    pre_mlp_layernorm_output, hidden_states = pre_mlp_layernorm_output
+
                 shared_expert_output = layer.mlp.shared_experts_compute(pre_mlp_layernorm_output)
-                probs, routing_map = layer.mlp.route(pre_mlp_layernorm_output)
+                padding_mask = node.chunk_state.padding_mask
+                if padding_mask is not None:
+                    padding_mask = padding_mask.transpose(0, 1).bool()
+                probs, routing_map = layer.mlp.route(
+                    pre_mlp_layernorm_output, padding_mask=padding_mask, input_ids=input_ids
+                )  # FlagScale Modify
                 local_tokens, probs = layer.mlp.preprocess(
                     pre_mlp_layernorm_output, probs, routing_map
                 )
@@ -535,8 +628,10 @@ def build_transformer_layer_callables(layer: TransformerLayer):
             rotary_pos_emb=node.chunk_state.rotary_pos_emb,
             rotary_pos_cos=node.chunk_state.rotary_pos_cos,
             rotary_pos_sin=node.chunk_state.rotary_pos_sin,
+            rotary_pos_cos_sin=node.chunk_state.rotary_pos_cos_sin,  # FlagScale Modify
             packed_seq_params=node.chunk_state.packed_seq_params,
             sequence_len_offset=node.chunk_state.sequence_len_offset,
+            input_ids=node.chunk_state.input_ids,  # FlagScale Modify
         )
         if not isinstance(layer.mlp, MoELayer):
             return end(hidden_states, "mcfl: phase=backward&func=attn")
@@ -595,7 +690,10 @@ def build_transformer_layer_callables(layer: TransformerLayer):
             tokens_per_expert = token_dispatcher._comm_manager.get_number_of_tokens_per_expert()
             node.layer_state.tokens_per_expert = tokens_per_expert
 
-        if layer.recompute_pre_mlp_layernorm:
+        checkpoint = getattr(node.layer_state, 'pre_mlp_norm_checkpoint', None)
+        if checkpoint is not None:
+            checkpoint.discard_output_and_register_recompute(expert_output)
+        elif layer.recompute_pre_mlp_layernorm:
             # discard the output of the pre-mlp layernorm and register the recompute
             # as a gradient hook of expert_output
             layer.pre_mlp_norm_checkpoint.discard_output_and_register_recompute(expert_output)
@@ -637,9 +735,9 @@ def build_transformer_layer_callables(layer: TransformerLayer):
         )
 
         # Need to record tensors created on comp stream to comm stream
-        node.layer_state.residual.record_stream(cur_platform.current_stream())
+        node.layer_state.residual.record_stream(cur_platform.current_stream())  # FlagScale Modify
         if shared_expert_output is not None:
-            shared_expert_output.record_stream(cur_platform.current_stream())
+            shared_expert_output.record_stream(cur_platform.current_stream())  # FlagScale Modify
 
         # release tensor reference after use
         node.layer_state.residual = None
@@ -655,6 +753,9 @@ def build_transformer_layer_callables(layer: TransformerLayer):
     @copy_signature(layer._forward_mlp, handle_first_dst_param='preserve')
     def mlp_wrapper(node: ScheduleNode, *args, **kwargs):
         """Wrapper for Dense forward."""
+        ######## FlagScale Begin ########
+        kwargs["input_ids"] = node.chunk_state.input_ids
+        ######## FlagScale End ########
         return layer._forward_mlp(*args, **kwargs)
 
     def raise_not_implemented(*args):
@@ -674,6 +775,142 @@ def build_transformer_layer_callables(layer: TransformerLayer):
     return forward_funcs, backward_dw
 
 
+def build_mhc_layer_callables(layer: HyperConnectionTransformerLayer):
+    """Build mHC callables with intermediates owned by each microbatch's layer state."""
+    if layer.config.cuda_graph_impl != "none":
+        raise NotImplementedError("mHC EP overlap currently requires cuda_graph_impl='none'.")
+
+    forward_funcs, backward_dw = build_transformer_layer_callables(layer)
+    _, dispatch, experts, combine, _ = forward_funcs
+    is_moe = isinstance(layer.mlp, MoELayer)
+
+    def finish_layer(node, hidden_states):
+        decoder = node.chunk_state.model.decoder
+        if not node.is_mtp and node.is_last_layer and decoder.final_layernorm is not None:
+            if layer.config.mtp_num_layers:
+                # MTP consumes this branch in another schedule node.
+                node.chunk_state.mhc_multistream = node.detach(hidden_states)
+            hidden_states = learned_output_contract(
+                hidden_states,
+                decoder.hc_head_fn,
+                decoder.hc_head_base,
+                decoder.hc_head_scale,
+                layer.config.num_residual_streams,
+                layer.config.layernorm_epsilon,
+            )
+            hidden_states = apply_module(decoder.final_layernorm)(hidden_states)
+        return make_viewless_tensor(
+            inp=hidden_states, requires_grad=hidden_states.requires_grad, keep_graph=True
+        )
+
+    def attention_forward(node, hidden_states):
+        state = node.layer_state
+        chunk = node.chunk_state
+        manager = state.mhc_recompute_manager
+        if getattr(state, 'is_engram', False):
+            hash_input_ids = chunk.extra_block_kwargs['engram_hash_input_ids']
+            hidden_states = hidden_states + state.engram(
+                hidden_states=hidden_states,
+                hash_input_ids=hash_input_ids[state.engram_hash_layer_id],
+            )
+        hidden_states, _ = layer._forward_attention(
+            hidden_states=hidden_states,
+            attention_mask=chunk.attention_mask,
+            rotary_pos_emb=chunk.rotary_pos_emb,
+            rotary_pos_cos=chunk.rotary_pos_cos,
+            rotary_pos_sin=chunk.rotary_pos_sin,
+            rotary_pos_cos_sin=chunk.rotary_pos_cos_sin,
+            packed_seq_params=chunk.packed_seq_params,
+            sequence_len_offset=chunk.sequence_len_offset,
+            padding_mask=chunk.padding_mask,
+            input_ids=chunk.input_ids,
+            mhc_recompute_manager=manager,
+        )
+        if not is_moe:
+            return hidden_states
+
+        hidden_states, h_res, h_post, residual = layer.mlp_hyper_connection(
+            hidden_states, mhc_recompute_manager=manager, return_residual=True
+        )
+        state.residual = node.detach(residual)
+        state.mlp_h_res = node.detach(h_res)
+        state.mlp_h_post = node.detach(h_post)
+        checkpoint_norm = layer.recompute_pre_mlp_layernorm or (
+            manager is not None and layer.mhc_checkpoint_pre_mlp_layernorm
+        )
+        state.pre_mlp_norm_checkpoint = None
+        with off_interface(layer.offload_mlp_norm, hidden_states, "mlp_norm") as hidden_states:
+            if checkpoint_norm:
+                state.pre_mlp_norm_checkpoint = tensor_parallel.CheckpointWithoutOutput(
+                    ckpt_manager=manager
+                )
+                normalized = state.pre_mlp_norm_checkpoint.checkpoint(
+                    apply_module(layer.pre_mlp_layernorm), hidden_states
+                )
+            else:
+                normalized = apply_module(layer.pre_mlp_layernorm)(hidden_states)
+        if isinstance(normalized, tuple):
+            raise ValueError(
+                "mHC requires a pre-MLP layernorm that returns only normalized output."
+            )
+        shared = layer.mlp.shared_experts_compute(normalized)
+        padding_mask = chunk.padding_mask
+        if padding_mask is not None:
+            padding_mask = padding_mask.transpose(0, 1).bool()
+        probs, routing_map = layer.mlp.route(
+            normalized, padding_mask=padding_mask, input_ids=chunk.input_ids
+        )
+        local_tokens, probs = layer.mlp.preprocess(normalized, probs, routing_map)
+        if layer.mlp.use_shared_expert and not layer.mlp.shared_expert_overlap:
+            state.shared_expert_output = node.detach(shared)
+        return local_tokens, probs
+
+    def combine_forward(node, output):
+        state = node.layer_state
+        shared = getattr(state, 'shared_expert_output', None)
+        output = layer.mlp.postprocess(layer.mlp.combine(output), shared)
+        manager = (
+            None if state.mhc_is_last_layer_in_recompute_block else state.mhc_recompute_manager
+        )
+        with layer.bias_dropout_add_exec_handler():
+            hidden_states = layer.mlp_hyper_connection.fused_h_res_h_post_bda(
+                state.mlp_h_res,
+                state.residual,
+                state.mlp_h_post,
+                (output, None),
+                layer.hidden_dropout,
+                layer.training,
+                layer.config.bias_dropout_fusion,
+                manager,
+            )
+        if layer.offload_mlp_norm:
+            hidden_states = off_interface.group_commit(hidden_states, "mlp_norm")
+        for tensor in (state.residual, state.mlp_h_res, state.mlp_h_post, shared):
+            if tensor is not None:
+                tensor.record_stream(get_platform().current_stream())
+        state.residual = state.mlp_h_res = state.mlp_h_post = None
+        state.shared_expert_output = state.pre_mlp_norm_checkpoint = None
+        return finish_layer(node, hidden_states)
+
+    def dense_forward(node, hidden_states):
+        output = layer._forward_mlp(
+            hidden_states,
+            input_ids=node.chunk_state.input_ids,
+            padding_mask=node.chunk_state.padding_mask,
+            mhc_recompute_manager=node.layer_state.mhc_recompute_manager,
+            is_last_layer_in_recompute_block=node.layer_state.mhc_is_last_layer_in_recompute_block,
+        )
+        return finish_layer(node, output)
+
+    return [
+        attention_forward,
+        dispatch,
+        experts if is_moe else dense_forward,
+        combine_forward if is_moe else combine,
+        None,
+    ], backward_dw
+
+
 def build_mtp_layer_callables(layer):
     """Callables for multi-token prediction layer nodes.
 
@@ -681,7 +918,7 @@ def build_mtp_layer_callables(layer):
     multi-token prediction layer nodes (attention, MLP, etc.)
     """
 
-    forward_funcs, backward_dw = build_transformer_layer_callables(layer.mtp_model_layer)
+    forward_funcs, backward_dw = build_layer_callables(layer.mtp_model_layer)
     attn_forward, dispatch_forward, mlp_forward, combine_forward, _ = forward_funcs
     is_moe = isinstance(layer.mtp_model_layer.mlp, MoELayer)
     assert is_moe, "MTP layer in a2a overlap only supports MoE layer for now."
@@ -693,14 +930,20 @@ def build_mtp_layer_callables(layer):
             node.chunk_state.mtp_hidden_states = list(torch.chunk(hidden_states, 1 + offset, dim=0))
             hidden_states = node.chunk_state.mtp_hidden_states[offset]
 
-        input_ids, position_ids, decoder_input, hidden_states = layer._get_embeddings(
+        if layer.mhc_enabled:
+            hidden_states = node.chunk_state.mhc_multistream
+
+        input_ids, position_ids, padding_mask, decoder_input, hidden_states = layer._get_embeddings(
             input_ids=node.chunk_state.input_ids,
             position_ids=node.chunk_state.position_ids,
             embedding=node.chunk_state.model.embedding,
             hidden_states=hidden_states,
+            packed_seq_params=node.chunk_state.packed_seq_params,
+            padding_mask=node.chunk_state.padding_mask,
         )
         node.chunk_state.input_ids = input_ids
         node.chunk_state.position_ids = position_ids
+        node.chunk_state.padding_mask = padding_mask
 
         # MTP Layer Preprocess
         # norm, linear projection and transformer
@@ -749,10 +992,11 @@ def build_mtp_layer_callables(layer):
     mtp_post_process_func = submodule_mtp_postprocess_forward
 
     forward_funcs = [attn_func, dispatch_func, mlp_func, combine_func, mtp_post_process_func]
+    projections = [layer.e_proj, layer.h_proj] if layer.mhc_enabled else [layer.eh_proj]
     if isinstance(backward_dw["attn"], list):
-        backward_dw["attn"].append(layer.eh_proj)
+        backward_dw["attn"].extend(projections)
     else:
-        backward_dw["attn"] = [backward_dw["attn"], layer.eh_proj]
+        backward_dw["attn"] = [backward_dw["attn"], *projections]
 
     return forward_funcs, backward_dw
 
@@ -769,6 +1013,8 @@ def build_layer_callables(layer):
         forward_funcs: list of callable functions for the layer.
         backward_dw: dict of weight gradient functions for the layer.
     """
+    if isinstance(layer, HyperConnectionTransformerLayer):
+        return build_mhc_layer_callables(layer)
     if isinstance(layer, TransformerLayer):
         return build_transformer_layer_callables(layer)
     elif isinstance(layer, MultiTokenPredictionLayer):

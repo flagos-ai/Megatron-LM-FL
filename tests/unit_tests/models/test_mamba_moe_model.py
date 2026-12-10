@@ -32,8 +32,10 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "activation_func": "megatron.core.activations.squared_relu",
     "activation_func_clamp_value": None,
     "activation_func_fp8_input_store": False,
+    "actual_vocab_size": 131072,
     "add_bias_linear": False,
     "add_qkv_bias": False,
+    "apply_dsa_kernel_fusion": True,
     "apply_query_key_layer_scaling": False,
     "apply_residual_connection_post_layernorm": False,
     "apply_rope_fusion": False,
@@ -65,8 +67,14 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "cpu_offloading_retain_pinned_cpu_buffers": False,
     "cpu_offloading_num_layers": 0,
     "cpu_offloading_weights": False,
+    "chunked_cross_entropy": False,
+    "cross_entropy_chunk_size": 4096,
     "cross_entropy_fusion_impl": "native",
     "cross_entropy_loss_fusion": True,
+    "csa_compress_ratios": None,
+    "csa_compress_rotary_base": 40000.0,
+    "csa_dense_mode": False,
+    "csa_window_size": 128,
     "cuda_graph_impl": "none",
     "cuda_graph_retain_backward_graph": False,
     "cuda_graph_scope": [],
@@ -84,11 +92,29 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "dsa_indexer_n_heads": None,
     "dsa_indexer_topk": None,
     "dsa_indexer_use_sparse_loss": False,
+    ######## FlagScale Begin ########
+    "indexer_type_rule": None,
+    "indexer_types": None,
+    ######## FlagScale End ########
+    "dualpipev_pipeline_model_parallel_size": None,
     "embedding_init_method": {},
     "embedding_init_method_std": 0.014,
     "enable_autocast": False,
     "enable_hetero": None,
     "enable_cuda_graph": False,
+    ######## FlagScale Begin ########
+    "enable_hyper_connections": False,
+    "engram_embedding_parallel_method": "alltoall",
+    "engram_embedding_parallel_size": None,
+    "engram_kernel_size": 1,
+    "engram_layer_ids": None,
+    "engram_offload_embedding_optimizer_states": False,
+    "engram_pad_id": 0,
+    "engram_seed": 0,
+    "engram_tokenizer_name_or_path": None,
+    "engram_vocab_size": None,
+    "log_moe_overload_factor": False,
+    ######## FlagScale End ########
     "ep_overlap_early_attn_memory_release": False,
     "experimental_attention_variant": None,
     "hetero_pipeline_layer_split": None,
@@ -175,6 +201,7 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "moe_latent_size": None,
     "moe_layer_freq": 1,
     "moe_layer_recompute": False,
+    "moe_n_hash_layers": 0,
     "moe_pad_expert_input_to_capacity": False,
     "moe_pad_experts_for_cuda_graph_inference": False,
     "moe_per_layer_logging": False,
@@ -215,6 +242,14 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "mtp_standalone": False,
     "mtp_use_repeated_layer": False,
     "multi_latent_attention": False,
+    ######## FlagScale Begin ########
+    "max_ngram_size": 1,
+    "mhc_fused_backend": "auto",
+    "mhc_init_gating_factor": 0.01,
+    "mhc_recompute_layer_num": None,
+    "mhc_sinkhorn_iterations": 20,
+    "moe_mlp_glu_interleave_size": None,
+    ######## FlagScale End ########
     "nccl_all_reduce_for_prefill": False,
     "no_rope_freq": None,
     "no_sync_func": None,
@@ -228,6 +263,11 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "num_microbatches_with_partial_activation_checkpoints": None,
     "num_moe_experts": 128,
     "num_query_groups": 2,
+    ######## FlagScale Begin ########
+    "n_embed_per_ngram": None,
+    "n_head_per_ngram": 1,
+    "num_residual_streams": 4,
+    ######## FlagScale End ########
     "output_layer_init_method": {},
     "overlap_moe_expert_parallel_comm": False,
     "overlap_p2p_comm": False,
@@ -281,6 +321,10 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "transformer_impl": "transformer_engine",
     "use_cpu_initialization": None,
     "use_dualpipev": False,
+    ######## FlagScale Begin ########
+    "use_engram": False,
+    "use_fused_mhc": False,
+    ######## FlagScale End ########
     "use_fused_weighted_squared_relu": False,
     "use_inference_optimized_layers": False,
     "use_kitchen": False,
@@ -499,7 +543,7 @@ class TestMambaMoEModel:
 
     def setup_method(self, method):
         if torch.cuda.is_available():
-            free_mem = torch.cuda.mem_get_info()[0] / (1024 ** 3)
+            free_mem = torch.cuda.mem_get_info()[0] / (1024**3)
             if free_mem < 20:
                 pytest.skip(f"Not enough GPU memory ({free_mem:.1f} GiB free, need >= 20 GiB)")
 

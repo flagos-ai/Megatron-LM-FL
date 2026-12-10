@@ -1,5 +1,5 @@
 # Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
-from .cross_entropy import vocab_parallel_cross_entropy
+from .cross_entropy import vocab_parallel_cross_entropy, vocab_parallel_cross_entropy_chunked
 from .data import broadcast_data
 from .inference_layers import (
     InferenceColumnParallelLinear,
@@ -32,6 +32,7 @@ from .mappings import (
 )
 from .random import (
     CheckpointWithoutOutput,
+    CheckpointWithoutOutputManager,
     checkpoint,
     convert_cuda_rng_state,
     get_cuda_rng_tracker,
@@ -49,6 +50,7 @@ from .utils import (
 __all__ = [
     # cross_entropy.py
     "vocab_parallel_cross_entropy",
+    "vocab_parallel_cross_entropy_chunked",
     # data.py
     "broadcast_data",
     # layers.py
@@ -75,6 +77,7 @@ __all__ = [
     "model_parallel_cuda_manual_seed",
     "get_expert_parallel_rng_tracker_name",
     "is_graph_safe_cuda_rng_tracker",
+    "CheckpointWithoutOutputManager",
     "CheckpointWithoutOutput",
     # utils.py
     "split_tensor_along_last_dim",

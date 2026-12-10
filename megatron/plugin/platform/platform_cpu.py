@@ -240,6 +240,7 @@ class PlatformCPU(PlatformBase):
                 return True
         except:
             return False
+        return False
 
     def supported_dtypes(self):
         supported_dtypes = [torch.float, torch.bfloat16]
@@ -248,10 +249,13 @@ class PlatformCPU(PlatformBase):
         return supported_dtypes
 
     # Graph operations
+    def graph_pool_handle(self):
+        return None
+
     def create_graph(self):
         return None
 
-    def capture_to_graph(self, graph, pool=None, stream=None):
+    def capture_to_graph(self, graph, pool=None, stream=None, capture_error_mode=None):
         return noop_context()
 
     def replay_graph(self, graph):
@@ -320,7 +324,7 @@ class PlatformCPU(PlatformBase):
             self._compile_backend = backend
         else:
             raise ValueError(
-                f"{backend} not supported by {self.device_name()}. Supported Backends are {supported_backends}")
+                f"{backend} not supported by {self.platform_name()}. Supported Backends are {supported_backends}")
 
     def temperature(self):
         return -1

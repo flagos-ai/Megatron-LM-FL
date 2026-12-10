@@ -2,6 +2,7 @@
 
 hardware_name: my_hardware # Change this to your hardware name
 display_name: 'My Hardware Tests' # Display name for GitHub Actions
+setup_script: .github/scripts/set_env_my_hardware.sh
 
 # Docker image for this hardware (change image tag if needed)
 ci_image: harbor.baai.ac.cn/flagscale/megatron-lm-fl:my-hardware-image
@@ -12,7 +13,7 @@ runner_labels:
   - Linux
   - X64
   - my-runner-label # Update: change to your runner's labels
-  - gpu-8
+  - gpu-4
 
 # Container volumes (hardware-specific paths)
 container_volumes:
@@ -27,4 +28,132 @@ container_volumes:
 # Container options (hardware-specific settings)
 container_options: '--privileged --gpus all --shm-size=500g --hostname megatron_cicd --user root --ulimit nofile=65535:65535'
 
-# Add your Device types and Test matrix configuration below
+# Device types to run tests on
+device_types:
+  - generic
+
+# Adding a platform does not require changing the common workflows. Implement
+# the top-level setup_script, then declare test groups and runner arguments here.
+test_matrix:
+  unit:
+    nproc_per_node: 8
+    pytest_extra_args: []
+    # Unified ignore list for unit tests: the only opt-out channel. Entries are
+    # files, directories, or node IDs; directories ignore every test below them
+    # and node IDs deselect a single case. A group-level opt-out lists the
+    # group's whole test_targets - delete those entries to re-enable the group
+    # on this platform.
+    ignored_tests:
+      # [not onboarded - transition: inference] Inference tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/inference/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/inference/
+
+      # [not onboarded - transition: rl] RL tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/rl/
+
+      # [not onboarded - transition: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/training/
+
+      # [not onboarded - transition: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/ssm/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/ssm/
+
+      # [not onboarded - transition: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/resharding/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/resharding/
+
+      # [not onboarded - transition: export] Model-export tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/export/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/export/
+
+      # [not onboarded - transition: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/elastification/
+
+      # [not onboarded - transition: tools] CPU-only tools tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/tools/
+
+      # Add platform-specific test files, directories, or node IDs below.
+      - tests/unit_tests/path/to/ignored_test.py
+    # Source directories excluded from this platform's reported coverage.
+    coverage_omit: []
+
+  functional:
+    train: []
+
+te_fl:
+  prepare: false
+  # Use cuda for native CUDA extensions or python for TE_FL_SKIP_CUDA=1.
+  build_mode: python
+  build_environment: {}
+  runtime:
+    environment: {}
+    install_pip_args: []
+    pip_packages: []

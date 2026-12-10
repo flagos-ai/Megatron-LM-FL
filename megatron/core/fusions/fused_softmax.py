@@ -6,8 +6,10 @@ import torch.nn as nn
 
 from megatron.core.transformer.enums import AttnMaskType
 from megatron.core.transformer.utils import get_default_causal_mask, get_sliding_window_causal_mask
+from megatron.plugin.decorators import overridable
 
 
+@overridable
 class ScaledUpperTriangMaskedSoftmax(torch.autograd.Function):
     """
     Fused operation which performs following three operations in sequence
@@ -57,6 +59,7 @@ class ScaledUpperTriangMaskedSoftmax(torch.autograd.Function):
         return input_grads, None
 
 
+@overridable
 class ScaledMaskedSoftmax(torch.autograd.Function):
     """
     Fused operation which performs following three operations in sequence
@@ -105,6 +108,7 @@ class ScaledMaskedSoftmax(torch.autograd.Function):
         return input_grads, None, None
 
 
+@overridable
 class ScaledSoftmax(torch.autograd.Function):
     """
     Fused operation which performs following two operations in sequence
@@ -235,6 +239,7 @@ class FusedScaleMaskSoftmax(nn.Module):
         else:
             return self.forward_torch_softmax(input, mask, softmax_offset)
 
+    @overridable
     def is_kernel_available(self, mask, b, np, sq, sk):
         """Check whether the fused CUDA kernel can be used for the given shapes and settings.
 
@@ -269,6 +274,7 @@ class FusedScaleMaskSoftmax(nn.Module):
                         return True
         return False
 
+    @overridable
     def forward_fused_softmax(self, input, mask):
         """Compute softmax using fused CUDA kernels when available.
 

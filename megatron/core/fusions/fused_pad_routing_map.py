@@ -7,9 +7,12 @@ from packaging import version
 
 from megatron.core.jit import jit_fuser
 from megatron.core.utils import null_decorator
+
+######## FlagScale Begin ########
 from megatron.plugin.platform import get_platform
 
 cur_platform = get_platform()
+######## FlagScale End ########
 
 try:
     import triton
@@ -17,7 +20,7 @@ try:
 
     if (
         version.parse(triton.__version__) < version.parse("3.4.0")
-        and not cur_platform.is_available()
+        and not cur_platform.is_available()  # FlagScale Modify
     ):
         HAVE_TRITON = False
     else:

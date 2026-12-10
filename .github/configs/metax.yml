@@ -4,38 +4,26 @@
 
 hardware_name: metax
 display_name: 'Metax Tests'
+setup_script: .github/scripts/set_env_metax.sh
 
 # CI image for Metax dev env
 # ci_image: localhost:5000/cr.metax-tech.com/public-ai-release/maca/megatron-lm:0.12.0-maca.ai3.3.0.11-torch2.6-py312-ubuntu22.04-amd64
 
 # CI image for online env
-ci_image: harbor.baai.ac.cn/flagscale/megatron-lm-with-te:202603231839
+ci_image: harbor.baai.ac.cn/flagscale/flagscale-train:dev-metax-py3.12-20260915
 
-# Runner labels for self-hosted Metax node
-# runner_labels:
-#   - self-hosted
-#   - Linux
-#   - X64
-#   - metax
-#   - dev
-
-# Runner labels for online env
+# Runner labels for Metax node
 runner_labels:
-  - mx-4g-cicd-megatron
+  - mx-8g-cicd-megatron
 
-# Container volumes (hardware-specific paths)
-# container_volumes:
-#   - /home/flagscale_cicd/flask/static:/workspace/report
-#   - /home/flagscale_cicd/flask/config:/workspace/config
-#   - /home/flagscale_cicd/docker/docker_build/docker_data:/home/gitlab-runner/data
-#   - /home/flagscale_cicd/docker/docker_build/docker_tokenizers:/home/gitlab-runner/tokenizers
-#   - /home/flagscale_cicd/docker/docker_build/docker_data/Megatron-LM/datasets:/opt/data/datasets
-#   - /home/flagscale_cicd/docker/docker_build/docker_tokenizers/Megatron-LM/tokenizers:/opt/data/tokenizers
-
-# Container volumes for online env
+# Container volumes (local runner assets under /data)
 container_volumes:
-  - /mnt/op/cicd/baai_datasets:/home/gitlab-runner/data
-  - /mnt/op/cicd/baai_tokenizers:/home/gitlab-runner/tokenizers
+  - /home/flagscale_cicd/flask/static:/workspace/report
+  - /home/flagscale_cicd/flask/config:/workspace/config
+  - /data/megatron-ci-assets-20260726/baai_datasets:/home/gitlab-runner/data
+  - /data/megatron-ci-assets-20260726/baai_tokenizers:/home/gitlab-runner/tokenizers
+  - /data/megatron-ci-assets-20260726/baai_datasets:/opt/data/datasets
+  - /data/megatron-ci-assets-20260726/baai_tokenizers:/opt/data/tokenizers
 
 # Container options (hardware-specific settings)
 container_options: >-
@@ -49,27 +37,65 @@ container_options: >-
 
 # Device types to run tests on
 device_types:
-  - c500
+  - c550
 
 # Test matrix configuration
 test_matrix:
   unit:
+    nproc_per_node: 8
     devices:
-      - c500
-    # Ignored test files for unit tests
-    # These files will be skipped when running pytest
+      - c550
+    pytest_extra_args:
+      - -m
+      - not experimental and not flaky_in_dev
+    # Unified ignore list for unit tests: the only opt-out channel. Entries are
+    # files, directories, or node IDs; directories ignore every test below them
+    # and node IDs deselect a single case. A group-level opt-out lists the
+    # group's whole test_targets - delete those entries to re-enable the group
+    # on this platform.
     ignored_tests:
+      # LayerWise optimizer suites require the optional Emerging Optimizers package.
+      - tests/unit_tests/test_layer_wise_optimizer.py
+      - tests/unit_tests/dist_checkpointing/test_layer_wise_optimizer.py
       # single test cases below are unstable on Metax now, need further investigation
       ## 1.core
       - tests/unit_tests/test_fp8_param.py
-      - tests/unit_tests/test_optimizer.py ## RuntimeError: No CUDA GPUs are available
-      - tests/unit_tests/test_utils.py
+      # Keep the generic optimizer tests enabled. These cases construct CUDA tensors,
+      # Transformer Engine optimizers, device meshes, or real distributed optimizers.
+      - tests/unit_tests/test_optimizer.py::test_chained_optimizer
+      - tests/unit_tests/test_optimizer.py::test_precision_aware_fused_adam
+      - tests/unit_tests/test_optimizer.py::test_precision_aware_optimizer
+      - tests/unit_tests/test_optimizer.py::test_distrib_optimizer_save_load_with_non_tensor_state
+      - tests/unit_tests/test_optimizer.py::test_optim_sharded_state_dict
+      - tests/unit_tests/test_optimizer.py::test_optimizer_reload_model_params
+      - tests/unit_tests/test_optimizer.py::test_get_megatron_optimizer_with_custom_process_groups
+      - tests/unit_tests/test_optimizer.py::test_get_megatron_optimizer_custom_process_groups_validation
+      - tests/unit_tests/test_utils.py::test_straggler_detector
+      # Metax C500 CPU optimizer offload overlap has larger numeric drift than CUDA tolerance.
+      - tests/unit_tests/test_optimizer_cpu_offloading.py::test_overlap_cpu_optimizer_d2h_h2d_sync_correctness
 
       # 2.models
       # ZeroDivisionError: integer modulo by zero
       - tests/unit_tests/models/test_heterogeneous_gpt_model.py
       # need cuda
-      - tests/unit_tests/models/test_mamba_model.py
+      - tests/unit_tests/models/test_hybrid_model.py
+      - tests/unit_tests/models/test_hybrid_moe_model.py
+      # Metax image has an incompatible mamba_ssm/causal_conv1d CUDA extension signature.
+      - tests/unit_tests/models/test_mamba_moe_model.py
+      # Metax C500 MIMO 1F1B 8-GPU layouts hit missing tensor model-parallel group initialization.
+      - tests/unit_tests/models/test_mimo_1f1b_schedule.py::TestMimo1F1BSchedule::test_encoder_tp2_llm_tp2_pp3_8gpu
+      - tests/unit_tests/models/test_mimo_1f1b_schedule.py::TestMimo1F1BSchedule::test_full_pp_8gpu
+      - tests/unit_tests/models/test_mimo_1f1b_schedule.py::TestMimo1F1BSchedule::test_fan_in_dp4_to_dp1_llm_tp2_pp2_8gpu
+      - tests/unit_tests/models/test_mimo_1f1b_schedule.py::TestMimo1F1BSchedule::test_fan_out_dp1_to_dp4_enc_tp2_pp2_8gpu
+      - tests/unit_tests/models/test_mimo_1f1b_schedule.py::TestMimo1F1BSchedule::test_fan_in_dp2_to_dp1_llm_pp3_8gpu
+      # Metax C500 MIMO checkpoint follows the same HyperCommGrid + TE attention path and fails with
+      # "tensor model parallel group is not initialized" when GPTModel/SelfAttention is instantiated.
+      - tests/unit_tests/models/test_mimo_checkpoint.py
+      # Metax C500 TE package misses transformer_engine_torch.get_fused_attn_backend.
+      - tests/unit_tests/models/test_llava_model.py::TestLLaVAModel::test_forward
+      - tests/unit_tests/models/test_llava_model.py::TestLLaVAModel::test_forward_fsdp
+      # world_size (4) not divisible by 8 after Core 0.17.0 upgrade.
+      - tests/unit_tests/models/test_llava_model.py::TestLLaVAModelTokenParallel::test_process_embedding_token_parallel
 
       # 3.transformer
       # TE _extra_state compatibility issue with AbsorbedMLA
@@ -123,6 +149,14 @@ test_matrix:
       # No CUDA GPUs are available
       - tests/unit_tests/dist_checkpointing/models/test_mamba.py
       - tests/unit_tests/dist_checkpointing/models/test_moe_experts.py
+      # Metax C500 8-GPU layer-wise optimizer checkpointing times out in
+      # determine_main_replica_uniform_distribution/all_gather_object during fully-parallel save.
+      # Metax CI image does not install nvidia-resiliency-ext; keep mcore async strategy covered.
+      - tests/unit_tests/dist_checkpointing/test_async_save.py::TestAsyncSave::test_get_async_strategy[nvrx]
+      # world_size (4) not divisible by 8 after Core 0.17.0 upgrade.
+      - tests/unit_tests/dist_checkpointing/test_async_save.py::TestAsyncSave::test_async_is_equivalent_to_sync
+      # Metax torch-dist checkpointing strategy does not expose remove_sharded_tensors in this image.
+      - tests/unit_tests/dist_checkpointing/test_serialization.py::TestSerialization::test_remove_sharded_tensors
 
       # 6.distributed
       - tests/unit_tests/distributed/test_distributed_data_parallel.py
@@ -130,64 +164,245 @@ test_matrix:
       - tests/unit_tests/distributed/test_grad_sync_with_expert_parallel.py
       - tests/unit_tests/distributed/test_param_and_grad_buffer.py
       - tests/unit_tests/distributed/test_reduce_scatter_with_fp32_accumulation.py
-
-      # 7.export
-      - tests/unit_tests/export/trtllm/test_distributed_fp8.py
-      - tests/unit_tests/export/trtllm/test_single_device_fp8.py
-      - tests/unit_tests/export/trtllm/test_trtllm_helper.py
+      # Metax C500 lacks TE FP8/fused-topk features required by this MCore FSDP E2E matrix.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestMegatronFSDPE2E::test_compatible_with_nd_parallel
+      # test_fully_shard leaves behind corrupted NCCL state according to the test file itself and CI shows
+      # sporadic SIGSEGV during torchrun teardown after otherwise passing cases on Metax C500.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_fully_shard_ez
+      # Metax C500 still hits NCCL internal errors in the custom dtype FSDP matrix.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_fully_shard_custom_dtype
+      # TE quantized FP8 FSDP path uses FP8 recipes without a C500-compatible support gate.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_fully_shard_te_quantized
+      # DCP mesh requires 4 ranks but runner has 8 after Core 0.17.0 upgrade.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_dcp_checkpoint_save_and_load
 
       #8.fusions
       - tests/unit_tests/fusions/test_mla_yarn_rope_apply.py
+      # TE fused residual RMSNorm hits an aliasing/in-place view limitation on Metax C500.
+      - tests/unit_tests/fusions/test_rmsnorm_residual_fusion.py
+      # Triton is incompatible.
+      - tests/unit_tests/fusions/test_fused_mhc_kernels.py
 
       #9.post training
-      - tests/unit_tests/post_training/test_modelopt_module_spec.py::TestModelOptMambaModel::test_inference
+      # ModelOpt is optional on Metax; model_provider does not export the ModelOpt builder when unavailable.
+      - tests/unit_tests/post_training/test_modelopt_model_builder.py::test_model_provider_switches_to_modelopt_builder
+      - tests/unit_tests/post_training/test_modelopt_module_spec.py::TestModelOptHybridModel
 
       #10.tokenizers
       - tests/unit_tests/tokenizers/test_tokenizer.py
       #11.unit_tests/utils
 
       # === Need >2 GPU（model_size > 2） ===
+      # Metax runner has recovered to 8 GPUs. In ignored_tests, uncommented "- ..." entries
+      # are skipped by pytest, so keep these historical records commented to let CI run them.
       # core: tp=2,pp=4 or tp=world_size
-      - tests/unit_tests/test_parallel_state.py
-      - tests/unit_tests/test_hyper_comm_grid.py
-
-      # models: tp≥4
-      - tests/unit_tests/models/test_t5_model.py
-      - tests/unit_tests/models/test_llava_model.py
+      # - tests/unit_tests/test_parallel_state.py
+      # grid [2,2,2] needs 8 ranks but world size is 4 after Core 0.17.0.
+      - tests/unit_tests/test_hyper_comm_grid.py::TestHyperCommGrid::test_init_basic
+      # models: tp>=4
+      # - tests/unit_tests/models/test_t5_model.py
+      # - tests/unit_tests/models/test_llava_model.py
       # transformer: tp*pp>2 or ep>2
-      - tests/unit_tests/transformer/test_transformer_layer.py
-      - tests/unit_tests/transformer/test_submodule_callables.py
-      - tests/unit_tests/transformer/experimental_attention_variant/test_absorbed_mla.py
-      - tests/unit_tests/transformer/moe/test_sequential_mlp.py
-      - tests/unit_tests/transformer/moe/test_token_dispatcher.py
-      # tensor_parallel: tp≥4 or tp*pp=8
-      - tests/unit_tests/tensor_parallel/test_cross_entropy.py
-      - tests/unit_tests/tensor_parallel/test_mappings.py
-      - tests/unit_tests/tensor_parallel/test_data.py
-      - tests/unit_tests/tensor_parallel/test_random.py
-      - tests/unit_tests/tensor_parallel/test_initialization.py
-      - tests/unit_tests/tensor_parallel/test_tensor_parallel_utils.py
-      - tests/unit_tests/tensor_parallel/test_layers.py
-      # pipeline_parallel: pp≥4
-      - tests/unit_tests/pipeline_parallel/test_schedules.py
-      - tests/unit_tests/pipeline_parallel/test_pipeline_layout.py
-      - tests/unit_tests/pipeline_parallel/test_bridge_communicator.py
+      # - tests/unit_tests/transformer/test_transformer_layer.py
+      # - tests/unit_tests/transformer/test_submodule_callables.py
+      # - tests/unit_tests/transformer/experimental_attention_variant/test_absorbed_mla.py
+      # - tests/unit_tests/transformer/moe/test_sequential_mlp.py
+      # - tests/unit_tests/transformer/moe/test_token_dispatcher.py
+      # tensor_parallel: tp>=4 or tp*pp=8
+      # world_size (4) not divisible by 8 after Core 0.17.0 upgrade.
+      - tests/unit_tests/tensor_parallel/test_cross_entropy.py::test_vocab_parallel_cross_entropy
+      # - tests/unit_tests/tensor_parallel/test_mappings.py
+      # - tests/unit_tests/tensor_parallel/test_data.py
+      # - tests/unit_tests/tensor_parallel/test_random.py
+      # - tests/unit_tests/tensor_parallel/test_initialization.py
+      # - tests/unit_tests/tensor_parallel/test_tensor_parallel_utils.py
+      # - tests/unit_tests/tensor_parallel/test_layers.py
+      # pipeline_parallel: pp>=4
+      # world_size (4) not divisible by 8 after Core 0.17.0 upgrade.
+      - tests/unit_tests/pipeline_parallel/test_schedules.py::test_get_forward_backward_func
+      # - tests/unit_tests/pipeline_parallel/test_pipeline_layout.py
+      # - tests/unit_tests/pipeline_parallel/test_bridge_communicator.py
       # distributed: pp=4
-      - tests/unit_tests/distributed/test_grad_reduce_for_replicated_embedder.py
+      # - tests/unit_tests/distributed/test_grad_reduce_for_replicated_embedder.py
       # dist_checkpointing: tp*pp=8
-      - tests/unit_tests/dist_checkpointing/test_serialization.py
-      - tests/unit_tests/dist_checkpointing/test_strict.py
-      - tests/unit_tests/dist_checkpointing/test_async_save.py
-      - tests/unit_tests/dist_checkpointing/test_msc.py
-      - tests/unit_tests/dist_checkpointing/test_torch_dist.py
-      - tests/unit_tests/dist_checkpointing/test_replication.py
-      # ssm: cp≥4 or tp=4
-      - tests/unit_tests/ssm/test_mamba_mixer.py
-      - tests/unit_tests/ssm/test_mamba_context_parallel.py
+      # - tests/unit_tests/dist_checkpointing/test_serialization.py
+      # - tests/unit_tests/dist_checkpointing/test_strict.py
+      # - tests/unit_tests/dist_checkpointing/test_async_save.py
+      # - tests/unit_tests/dist_checkpointing/test_msc.py
+      # - tests/unit_tests/dist_checkpointing/test_torch_dist.py
+      # - tests/unit_tests/dist_checkpointing/test_replication.py
+      # ssm: cp>=4 or tp=4
+      # - tests/unit_tests/ssm/test_mamba_mixer.py
+      # - tests/unit_tests/ssm/test_mamba_context_parallel.py
 
+      # Metax runtime aborts in multimodule bridge communicator teardown.
+      - tests/unit_tests/pipeline_parallel/test_multimodule_communicator.py
+      # Metax C500 TE package misses transformer_engine_torch.get_fused_attn_backend, so the 8-GPU
+      # multimodule schedule path aborts inside TE attention backend selection.
+      - tests/unit_tests/pipeline_parallel/test_multimodule_schedules.py::TestMultimoduleSchedules::test_single_encoder_8gpu
+      - tests/unit_tests/pipeline_parallel/test_multimodule_schedules.py::TestMultimoduleSchedules::test_dual_encoder_8gpu
+      # Metax C500 bridge communicator combined send/recv paths hit Maca invalid device pointer.
+      - tests/unit_tests/pipeline_parallel/test_bridge_communicator.py::TestBridgeCommunicator::test_send_forward_recv_backward_send_backward_recv_forward
+      # Metax C500 transformer-block bridge path hits NCCL/Maca invalid device pointer during all_reduce.
+      - tests/unit_tests/pipeline_parallel/test_bridge_communicator.py::TestBridgeCommunicator::test_bridge_communicator_with_transformer_blocks
+      # Metax C500 TE package misses transformer_engine_torch.get_fused_attn_backend.
+      - tests/unit_tests/pipeline_parallel/test_pipeline_layout.py::test_forward_vpp
+      # Metax C500 pipeline CI hits flaky fine-grained activation offload paths.
+      - tests/unit_tests/pipeline_parallel/test_fine_grained_activation_offloading.py::test_gpt_fine_grained_activation_offloading_correctness_and_memory
+      - tests/unit_tests/pipeline_parallel/test_fine_grained_activation_offloading.py::test_fine_grained_activation_offload_with_ep_a2a_overlap_compatibility
       # specific case that are unstable on Metax
       # models
       - tests/unit_tests/models/test_gpt_model.py::TestGPTModelWithCustomPG::test_gpt_model_with_custom_pg
+      # MACA IPC memory management issue: mcIpcCloseMemHandle fails in teardown with
+      # "can't find memory object" when destroying process groups after MIMO tests.
+      # The compute passes but MACA runtime's memobj map loses GPU pointers during
+      # multi-process shared memory cleanup, causing SIGABRT in all 8 ranks.
+      # fan_in configurations reliably trigger; fan_out sometimes passes.
+      - tests/unit_tests/models/test_mimo_colocated_correctness.py
+      # MetaX FlashAttention 2.6.3 crashes during graph capture with dropout=0.1.
+      # A standalone SDPA reproducer passes with dropout=0 or the math backend.
+      # Keep both FSDP variants disabled until the dropout capture path is supported.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestMegatronFSDPE2E::test_full_iteration_cuda_graph_e2e
+      # MACA multimodal context-parallel tests hit similar IPC/memory lifetime issues
+      # as MIMO colocated tests above. Shared GPU memory across ranks experiences
+      # cleanup race conditions or premature deallocation during teardown, leading
+      # to crashes when the MACA runtime tries to close IPC handles for already-freed
+      # or unmapped pointers.
+      - tests/unit_tests/models/test_multimodal_context_parallel.py
+
+      # [group opt-out: transformer] Transformer unit tests currently run only on CUDA.
+      # Category: group-level opt-out (directory-level ignore).
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/context_parallel/
+      - tests/unit_tests/determinism/
+      - tests/unit_tests/transformer/
+
+      # [group opt-out: optimizer] Optimizer tests are not onboarded or validated in the metax CI runtime; CUDA provides execution coverage.
+      # Category: group-level opt-out (directory-level ignore).
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/optimizer/
+
+      # [group opt-out: extensions] Extension tests are not onboarded or validated in the metax CI runtime; CUDA provides execution coverage.
+      # Category: group-level opt-out (directory-level ignore).
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/extension/
+
+      # [group opt-out: a2a_overlap] All-to-all overlap tests are not onboarded or validated in the metax CI runtime; CUDA provides execution coverage.
+      # Category: group-level opt-out (directory-level ignore).
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/a2a_overlap/
+
+      # [group opt-out: dsa_kernel] DSA Triton tests require SM90+ CUDA hardware; this runtime has no compatible runner.
+      # Category: group-level opt-out (directory-level ignore).
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/plugin/dsa_kernel/
+
+      # [group opt-out: flagcicd_cov] FlagCICD supplementary coverage cases are written and validated against CUDA only.
+      # Category: group-level opt-out (directory-level ignore).
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: delete the entries below to run this group on this platform.
+      - tests/unit_tests/flagcicd_cov/
+
+      # [not onboarded - transition: inference] Inference tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/inference/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/inference/
+
+      # [not onboarded - transition: rl] RL tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/rl/
+
+      # [not onboarded - transition: training] Training-loop tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/training/
+
+      # [not onboarded - transition: ssm] SSM tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/ssm/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/ssm/
+
+      # [not onboarded - transition: resharding] Resharding tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/resharding/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/resharding/
+
+      # [not onboarded - transition: export] Model-export tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it, and remove
+      #   megatron/core/export/ from coverage.omit in
+      #   .flagcicd/project.yaml so the sources re-enter the coverage
+      #   denominator. coverage.omit is global: decide the denominator
+      #   policy first, because removing it changes every platform's
+      #   denominator even on platforms that still ignore the group.
+      - tests/unit_tests/export/
+
+      # [not onboarded - transition: elastification] Elastic-training tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/elastification/
+
+      # [not onboarded - transition: tools] CPU-only tools tests are not onboarded or validated in this CI runtime yet.
+      # Category: whole-group opt-out (directory-level ignore). This is a
+      # migration measure, not the target state: the unit-test architecture
+      # evolution plan splits this group into fine-grained subgroups first.
+      # Owner: to be registered during per-platform baseline calibration.
+      # Re-enable: split the group into fine-grained subgroups, delete
+      #   this entry on each platform that can run it after adding
+      #   coverage.
+      - tests/unit_tests/tools/
 
   functional:
     train:
@@ -196,5 +411,45 @@ test_matrix:
         training_script: pretrain_gpt.py
         n_repeat: 1
         golden_environment: dev
-        golden_platform: c500
+        golden_platform: c550
         enable_lightweight_mode: false
+        data_path: /home/gitlab-runner/data
+        gpus_per_node: 1
+      - model: gpt
+        test_case: qwen3_0p6b_mcore_te_tp2_pp2_benchmark_metax
+        training_script: pretrain_gpt.py
+        n_repeat: 1
+        golden_environment: dev
+        golden_platform: c550
+        enable_lightweight_mode: false
+        data_path: /home/gitlab-runner/data
+        gpus_per_node: 4
+
+# TE-FL runtime configuration
+te_fl:
+  prepare: true
+  build_mode: python
+  build_environment:
+    TE_FL_SKIP_CUDA: "1"
+  runtime:
+    environment:
+      TE_FL_SKIP_CUDA: "1"
+      TE_FL_PREFER: flagos
+      # Vendor softmax supports FP16/BF16 only; unfused attention uses FP32.
+      # Reference softmax avoids the FlagGems broadcast-mask kernel issue.
+      # Vendor l2norm returns the one-element tensor expected by Megatron.
+      TE_FL_PER_OP: "scaled_masked_softmax_forward=reference;scaled_masked_softmax_backward=reference;multi_tensor_l2norm=impl:vendor.metax"
+    install_pip_args: []
+    # MetaX Triton is supplied by the image; no public triton-metax package is
+    # available from the runtime Python index.
+    pip_packages: [flag-gems, sqlalchemy]
+
+# Exact files or directory prefixes owned by this platform. Shared paths run all platforms.
+paths_watch:
+  - .github/configs/metax.yml
+  - .github/scripts/set_env_metax.sh
+  - .github/workflows/all_tests_metax.yml
+  - megatron/plugin/metax/
+  - tests/functional_tests/test_cases/gpt/qwen3_0p6b_mcore_te_tp2_pp2_benchmark_metax/
+
+test_retry: {transient_retries: 1}

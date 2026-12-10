@@ -1,7 +1,7 @@
 # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 from functools import partial
-from typing import Callable, List, Optional, Union
+from typing import Callable, Dict, List, Optional, Union
 
 import torch
 from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
@@ -19,7 +19,24 @@ from megatron.core.pipeline_parallel.utils import (
     is_pp_last_stage,
 )
 from megatron.core.process_groups_config import ProcessGroupCollection
-from megatron.plugin.decorators import overridable
+
+######## FlagScale Begin ########
+from megatron.plugin.platform import get_platform
+
+cur_platform = get_platform()
+
+
+try:
+    from megatron.plugin.utils import get_device_type_for_comm
+except ImportError:
+
+    def get_device_type_for_comm(group):
+        """Fallback: return current platform device name for communication."""
+        return cur_platform.device_name()
+
+
+######## FlagScale End ########
+
 
 from .. import parallel_state
 from ..transformer.moe.moe_utils import get_updated_expert_bias
@@ -102,13 +119,13 @@ def _allreduce_conditional_embedding_grads(
     if pp_group is None:
         pp_group = parallel_state.get_pipeline_model_parallel_group()
 
-    ######### FlagScale Begin #########
+    ######## FlagScale Begin ########
     assert not (
         isinstance(pp_group, list) and getattr(config, "has_cond_embedder", False)
     ), f"FlagScale does not support both pp_group is a list and has_cond_embedder is True."
     if isinstance(pp_group, list):
         return
-    ######### FlagScale End #########
+    ######## FlagScale End ########
     if pp_group.size() > 1 and getattr(config, "has_cond_embedder", False):
         grads_dict = {}
         for model_chunk in model:
@@ -209,7 +226,6 @@ def _allreduce_word_embedding_grads(
     )
 
 
-@overridable
 def _allreduce_embedding_grad(
     model: List[torch.nn.Module],
     embd_group: torch.distributed.ProcessGroup,
@@ -232,7 +248,10 @@ def _allreduce_embedding_grad(
             gradient is ``None``. Defaults to True.
     """
 
+    embd_group_is_list = isinstance(embd_group, list)  # FlagScale Modify
     if (
+        not embd_group_is_list
+        and
         # embd_group can be None in cases there is no embd_group
         # get_pg_size(embd_group) will return 1 and the all-reduce will be skipped.
         get_pg_size(embd_group) > 1
@@ -267,6 +286,78 @@ def _allreduce_embedding_grad(
         torch.distributed.all_reduce(grad, group=embd_group)
         setattr(weight, grad_attr, _reshard_if_dtensor(grad, orig_grad))
 
+    ######## FlagScale Begin ########
+    elif (
+        embd_group_is_list
+        and get_pg_size(embd_group) > 1
+        and torch.distributed.get_rank() in torch.distributed.get_process_group_ranks(embd_group[0])
+    ):
+        if is_pp_first_stage(pp_group):
+            model_module = model[0]
+        elif is_pp_last_stage(pp_group):
+            model_module = model[-1]
+        # Embedding for MTP layers is in the last virtual pipeline model parallel stage.
+        elif getattr(config, 'mtp_num_layers', None) is not None and config.mtp_num_layers > 0:
+            model_module = model[-1]
+        else:  # We do not support an interleaved schedule for models with encoders yet.
+            model_module = model[0]
+
+        ddp_config = model_module.ddp_config
+        use_dist_opt = ddp_config.use_distributed_optimizer
+        model_module = get_attr_wrapped_model(model_module, 'pre_process', return_model_obj=True)
+
+        weight = weight_getter(model_module)
+        if weight is None and skip_if_none:
+            return
+
+        grad_attr = _get_main_grad_attr(weight)
+        orig_grad = getattr(weight, grad_attr)
+        if ddp_config.use_megatron_fsdp:
+            orig_grad = orig_grad._local_tensor if orig_grad is not None else None
+        grad = _unshard_if_dtensor(orig_grad)
+        # When the embedding is frozen, the grad is None.
+        if grad is None and skip_if_none:
+            return
+        com_device = get_device_type_for_comm(embd_group)
+        if com_device == "cpu":
+            grad = grad.cpu()
+        if use_dist_opt:
+            if ddp_config.use_partial_reduce_for_shared_embedding:
+                dp_world_size = parallel_state.get_data_parallel_world_size()
+                dp_rank = parallel_state.get_data_parallel_rank()
+                assert (
+                    grad.shape[0] % dp_world_size == 0
+                ), f"grad shape: {grad.shape[0]}, dp_world_size: {dp_world_size}"
+                per_partion_size = grad.shape[0] // dp_world_size
+                if len(embd_group) == 1:
+                    offset = per_partion_size * dp_rank
+                    torch.distributed.all_reduce(
+                        grad[offset : offset + per_partion_size, :], group=embd_group[0]
+                    )
+                else:
+                    group_idx = 0
+                    per_partion_size = per_partion_size // len(embd_group)
+                    for group in embd_group:
+                        offset = per_partion_size * (dp_rank * len(embd_group) + group_idx)
+                        torch.distributed.all_reduce(
+                            grad[offset : offset + per_partion_size, :], group=group
+                        )
+                        group_idx += 1
+            else:  # megartron default method
+                torch.distributed.all_reduce(grad, group=embd_group[0])
+        else:
+            if len(embd_group) == 1:  # megartron default method
+                torch.distributed.all_reduce(grad, group=embd_group[0])
+            else:
+                original_grad_data = grad.clone().detach().data
+                for group in embd_group:
+                    grad.data.copy_(original_grad_data)
+                    torch.distributed.all_reduce(grad, group=group)
+        if grad.device == torch.device('cpu'):
+            grad.to(cur_platform.current_device())
+        setattr(weight, grad_attr, _reshard_if_dtensor(grad, orig_grad))
+    ######## FlagScale End ########
+
 
 def _allreduce_position_embedding_grads(
     model: List[torch.nn.Module],
@@ -284,14 +375,58 @@ def _allreduce_position_embedding_grads(
     )
 
 
+def _allreduce_router_grads(model: List[torch.nn.Module], config: TransformerConfig):
+    """
+    All-reduce router grads.
+
+    Reduce grads across all the pp stages to ensure that parameters of the router stay in sync.
+    """
+
+    if parallel_state.get_pipeline_model_parallel_world_size() > 1:
+        grads_dict: Dict[str, List[torch.Tensor]] = {}
+        for model_chunk in model:
+            for name, param in get_attr_wrapped_model(model_chunk, 'named_parameters')():
+                if param.requires_grad and getattr(param, 'flextron_router_pp_sync', False):
+                    grad = param.main_grad
+                    if name in grads_dict:
+                        # Add all the virtual PP rank's gradients to
+                        # the first local virtual PP rank.
+                        grads_dict[name][0].add_(grad)
+                        # Append to the end for later update after cross-rank reduce.
+                        grads_dict[name].append(grad)
+                    else:
+                        grads_dict[name] = [grad]
+
+        if grads_dict:
+            # All-reduce the gradient on the first VPP rank.
+            grads = [param_grad[0] for _, param_grad in grads_dict.items()]
+            coalesced = _flatten_dense_tensors(grads)
+            torch.distributed.all_reduce(
+                coalesced, group=parallel_state.get_pipeline_model_parallel_group()
+            )
+            for buf, synced in zip(grads, _unflatten_dense_tensors(coalesced, grads)):
+                buf.copy_(synced)
+
+            # Update the gradients on other VPP ranks.
+            for grads in grads_dict.values():
+                for grad in grads[1:]:
+                    grad.copy_(grads[0])
+
+
 def reset_model_temporary_tensors(config: TransformerConfig, model: List[torch.nn.Module]):
     """
     Reset the temporary tensors of the model.
     """
     for model_chunk in model:
         for module in get_attr_wrapped_model(model_chunk, 'modules')():
-            if config.moe_router_enable_expert_bias and hasattr(module, 'expert_bias'):
+            ######## FlagScale Begin ########
+            if (
+                config.moe_router_enable_expert_bias
+                and hasattr(module, 'expert_bias')
+                and module.expert_bias is not None
+            ):
                 module.local_tokens_per_expert.zero_()
+            ######## FlagScale End ########
             if (
                 config.moe_router_load_balancing_type == "global_aux_loss"
                 or "global_aux_loss" in config.moe_router_load_balancing_type
@@ -299,7 +434,11 @@ def reset_model_temporary_tensors(config: TransformerConfig, model: List[torch.n
                 module.reset_global_aux_loss_tracker()
 
 
-def _update_router_expert_bias(model: List[torch.nn.Module], config: TransformerConfig):
+def _update_router_expert_bias(
+    model: List[torch.nn.Module],
+    config: TransformerConfig,
+    tp_dp_cp_group: Optional[torch.distributed.ProcessGroup] = None,
+):
     """
     Update the expert bias of the router for a global batch.
     This requires all-reduce of local_tokens_per_expert across TPxCPxDP ranks
@@ -312,16 +451,26 @@ def _update_router_expert_bias(model: List[torch.nn.Module], config: Transformer
             # cases where only the student is in training mode but the teacher is in eval mode
             # when using online knoweldge-distillation with Model-Optimizer. In this case, we want
             # to avoid updating teacher's expert_bias.
-            if hasattr(module, 'expert_bias') and module.training:
+            ######## FlagScale Begin ########
+            # Hash routers have these attributes set to None and do not learn a bias.
+            if (
+                hasattr(module, 'expert_bias')
+                and module.training
+                and module.expert_bias is not None
+            ):
                 tokens_per_expert_list.append(module.local_tokens_per_expert)
                 expert_bias_list.append(module.expert_bias)
+            ######## FlagScale End ########
     # For hybrid models with both MoE and Dense layers, this list can be empty.
     if len(expert_bias_list) == 0:
         return
     stacked_tokens_per_expert = torch.stack(tokens_per_expert_list, dim=0)
     stacked_expert_bias = torch.stack(expert_bias_list, dim=0)
     stacked_updated_expert_bias = get_updated_expert_bias(
-        stacked_tokens_per_expert, stacked_expert_bias, config.moe_router_bias_update_rate
+        stacked_tokens_per_expert,
+        stacked_expert_bias,
+        config.moe_router_bias_update_rate,
+        tp_dp_cp_group=tp_dp_cp_group,
     )
 
     for expert_bias, updated_expert_bias in zip(expert_bias_list, stacked_updated_expert_bias):
@@ -419,6 +568,7 @@ def finalize_model_grads(
     """
 
     config = get_model_config(model[0])
+    tp_dp_cp_group = None
     if pg_collection is not None:
         assert hasattr(pg_collection, 'tp')
         assert hasattr(pg_collection, 'pp')
@@ -437,6 +587,11 @@ def finalize_model_grads(
             "If you don't need pos_embd_group, you need to explicitly set it to None."
         )
         assert hasattr(pg_collection, 'dp_cp')
+        if config.moe_router_enable_expert_bias:
+            assert hasattr(pg_collection, 'tp_dp_cp') and pg_collection.tp_dp_cp is not None, (
+                "pg_collection must have tp_dp_cp when " "moe_router_enable_expert_bias is enabled."
+            )
+            tp_dp_cp_group = pg_collection.tp_dp_cp
         tp_group = pg_collection.tp
         pp_group = pg_collection.pp
         embd_group = pg_collection.embd
@@ -466,6 +621,9 @@ def finalize_model_grads(
     if config.timers is not None:
         config.timers('conditional-embedder-grads-all-reduce').stop()
 
+    if getattr(config, 'flextron', False):
+        _allreduce_router_grads(model, config)
+
     # All-reduce layer-norm grads (for sequence parallelism) and non-tensor parallel modules.
     if config.timers is not None:
         config.timers('non-tensor-parallel-grads-all-reduce', log_level=1).start(
@@ -487,7 +645,11 @@ def finalize_model_grads(
         config.timers('embedding-grads-all-reduce').stop()
 
     if config.moe_router_enable_expert_bias:
-        _update_router_expert_bias(model, config)
+        if pg_collection is None:
+            tp_dp_cp_group = parallel_state.get_tensor_and_data_parallel_group(
+                with_context_parallel=True
+            )
+        _update_router_expert_bias(model, config, tp_dp_cp_group=tp_dp_cp_group)
 
     reset_model_temporary_tensors(config, model)
 
@@ -504,7 +666,10 @@ def finalize_model_grads(
 
         # all-reduce across DP ranks.
         torch.distributed.all_reduce(num_tokens, group=dp_cp_group)
+
+        # Clamp to avoid div-by-zero without a host-side branch on a device tensor,
+        # which would otherwise cause a sync that is illegal during CUDA graph capture.
+        safe_num_tokens = torch.clamp(num_tokens, min=1)
+        scaling = 1.0 / safe_num_tokens
         for model_chunk in model:
-            if num_tokens > 0:
-                scaling = 1.0 / num_tokens
-                model_chunk.scale_gradients(scaling)
+            model_chunk.scale_gradients(scaling)

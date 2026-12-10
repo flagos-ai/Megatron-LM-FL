@@ -4,6 +4,7 @@ build
 .coverage_*
 *.egg-info
 *~
+*.swp
 slurm*
 logs
 .vscode
@@ -23,3 +24,9 @@ docs/apidocs
 
 # Git worktrees
 .worktrees/
+
+# MacOS
+.DS_Store
+.claude/worktrees/
+
+.idea

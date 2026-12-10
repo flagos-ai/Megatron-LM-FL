@@ -1,4 +1,4 @@
-# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 import logging
 import os
 from typing import Optional, Tuple
@@ -8,6 +8,7 @@ from torch import Tensor
 
 from megatron.core import parallel_state, tensor_parallel
 from megatron.core.dist_checkpointing.mapping import ShardedStateDict
+from megatron.core.transformer.cuda_graphs import CudaGraphManager
 
 try:
     from megatron.core.extensions.transformer_engine import te_parallel_cross_entropy
@@ -21,7 +22,7 @@ from megatron.core.pipeline_parallel.utils import (
     is_vp_last_stage,
 )
 from megatron.core.process_groups_config import ProcessGroupCollection
-from megatron.core.transformer.enums import AttnBackend, CudaGraphScope
+from megatron.core.transformer.enums import AttnBackend
 from megatron.core.transformer.module import MegatronModule
 from megatron.core.transformer.multi_token_prediction import tie_word_embeddings_state_dict
 from megatron.core.transformer.transformer_config import TransformerConfig
@@ -32,12 +33,11 @@ from megatron.core.utils import (
     make_tp_sharded_tensor_for_checkpoint,
 )
 
-########## FlagScale Begin ##########
-from megatron.plugin.decorators import overridable
+######## FlagScale Begin ########
 from megatron.plugin.platform import get_platform
 
 cur_platform = get_platform()
-########## FlagScale End ##########
+######## FlagScale End ########
 
 
 class LanguageModule(MegatronModule):
@@ -70,31 +70,72 @@ class LanguageModule(MegatronModule):
         self.vp_stage = None
         self.vp_size = self.config.virtual_pipeline_model_parallel_size
 
-    @overridable
+    def _setup_mtp_cuda_graphs(self):
+        """Wrap `compute_mtp_single_step` with a CudaGraphManager.
+
+        Must be called by subclasses after `self.mtp` is created.
+        """
+        if self.config.cuda_graph_impl == "local":
+            self._mtp_cudagraph_manager = CudaGraphManager(
+                self.config,
+                base_module=self,
+                function_name="compute_mtp_single_step",
+                need_backward=False,
+                inline_capture=True,
+            )
+
     def _is_in_embd_group(self):
         if self.embd_group is None:
             return False
-        if torch.distributed.get_rank() in torch.distributed.get_process_group_ranks(
-            self.embd_group
-        ):
-            if getattr(self, 'mtp_process', False):
-                return True
-            if (
-                torch.distributed.get_rank()
-                == torch.distributed.get_process_group_ranks(self.embd_group)[0]
+
+        if not isinstance(self.embd_group, list):  # FlagScale Modify
+            if torch.distributed.get_rank() in torch.distributed.get_process_group_ranks(
+                self.embd_group
             ):
-                return is_vp_first_stage(self.vp_stage, self.vp_size) and is_pp_first_stage(
-                    self.pp_group
-                )
-            elif (
-                torch.distributed.get_rank()
-                == torch.distributed.get_process_group_ranks(self.embd_group)[-1]
+                if getattr(self, 'mtp_process', False):
+                    return True
+                if (
+                    torch.distributed.get_rank()
+                    == torch.distributed.get_process_group_ranks(self.embd_group)[0]
+                ):
+                    return is_vp_first_stage(self.vp_stage, self.vp_size) and is_pp_first_stage(
+                        self.pp_group
+                    )
+                elif (
+                    torch.distributed.get_rank()
+                    == torch.distributed.get_process_group_ranks(self.embd_group)[-1]
+                ):
+                    return is_vp_last_stage(self.vp_stage, self.vp_size) and is_pp_last_stage(
+                        self.pp_group
+                    )
+                else:
+                    return True
+
+        ######## FlagScale Begin ########
+        else:
+            if torch.distributed.get_rank() in torch.distributed.get_process_group_ranks(
+                self.embd_group[0]
             ):
-                return is_vp_last_stage(self.vp_stage, self.vp_size) and is_pp_last_stage(
-                    self.pp_group
-                )
-            else:
-                return True
+                if getattr(self, 'mtp_process', False):
+                    return True
+                if (
+                    torch.distributed.get_rank()
+                    == torch.distributed.get_process_group_ranks(self.embd_group[0])[0]
+                ):
+                    return is_vp_first_stage(self.vp_stage, self.vp_size) and is_pp_first_stage(
+                        self.pp_group
+                    )
+                elif (
+                    torch.distributed.get_rank()
+                    == torch.distributed.get_process_group_ranks(self.embd_group[0])[-1]
+                ):
+                    return is_vp_last_stage(self.vp_stage, self.vp_size) and is_pp_last_stage(
+                        self.pp_group
+                    )
+                else:
+                    return True
+        ######## FlagScale End ########
+
         return False
 
     # pylint: disable=line-too-long
@@ -152,8 +193,8 @@ class LanguageModule(MegatronModule):
                     labels = torch.as_strided(labels, labels.size(), (labels.size()[1], 1))
                     # Use is_cg_capturable=True for full iteration CUDA graphs to avoid torch.equal checks
                     is_cg_capturable = (
-                        hasattr(self.config, 'cuda_graph_scope')
-                        and CudaGraphScope.full_iteration in self.config.cuda_graph_scope
+                        hasattr(self.config, 'cuda_graph_impl')
+                        and self.config.cuda_graph_impl == "full_iteration"
                     )
                     if is_cg_capturable and not is_te_min_version("2.7.0"):
                         from megatron.core.utils import get_te_version
@@ -162,7 +203,7 @@ class LanguageModule(MegatronModule):
                         raise AssertionError(
                             f"CUDA graph compatible cross entropy requires TransformerEngine >= 2.7.0, "
                             f"but found version {current_version}. Please upgrade TransformerEngine "
-                            f"or set cuda_graph_scope to a value other than 'full_iteration'."
+                            f"or set cuda_graph_impl to a value other than 'full_iteration'."
                         )
 
                     loss = te_parallel_cross_entropy(
@@ -179,7 +220,6 @@ class LanguageModule(MegatronModule):
         loss = loss.transpose(0, 1).contiguous()
         return loss
 
-    @overridable
     def setup_embeddings_and_output_layer(self) -> None:
         """Sets up embedding layer in first stage and output layer in last stage.
 
@@ -196,7 +236,12 @@ class LanguageModule(MegatronModule):
 
         # Mark embedding and output layer for decoupled_lr and other features.
         # This is the original Megatron attribute used by decoupled_lr, Muon, FSDP, etc.
-        if self.pre_process and hasattr(self, 'embedding'):
+        # Include MTP-stage embedding too: it is a duplicated copy of the pre_process
+        # embedding (kept in sync via cross-stage all-reduce). Without this tag, the
+        # LayerWise distributed optimizer routes it to its Muon-managed buffer and
+        # `_emit_bucket(shared_embedding=True)` replicates the (vocab x hidden) tensor
+        # across all dp_size shards, blowing up the chunk's buffer by ~8x.
+        if (self.pre_process or getattr(self, 'mtp_process', False)) and hasattr(self, 'embedding'):
             self.embedding.word_embeddings.weight.is_embedding_or_output_parameter = True
         if (
             self.post_process
@@ -230,7 +275,7 @@ class LanguageModule(MegatronModule):
         ):
             return
 
-        if self.config.pipeline_model_parallel_size == 1:
+        if parallel_state.get_pipeline_model_parallel_world_size() == 1:  # FlagScale Modify
             # Zero out wgrad if sharing embeddings between two layers on same
             # pipeline stage to make sure grad accumulation into main_grad is
             # correct and does not include garbage values (e.g., from torch.empty).
@@ -280,8 +325,27 @@ class LanguageModule(MegatronModule):
         if torch.distributed.is_initialized():
             if self._is_in_embd_group() and not self.config.init_model_with_meta_device:
                 weight = self.shared_embedding_or_output_weight()
-                weight.data = weight.data.to(cur_platform.device())
-                torch.distributed.all_reduce(weight.data, group=self.embd_group)
+                weight.data = weight.data.to(cur_platform.device())  # FlagScale Modify
+                embedding_group = self.embd_group  # FlagScale Modify
+                if not isinstance(embedding_group, list):  # FlagScale Modify
+                    torch.distributed.all_reduce(weight.data, group=self.embd_group)
+                else:  # for multiple embedding groups in heterogeneous mode
+                    ######## FlagScale Begin ########
+                    with torch.no_grad():
+                        original_dtype = weight.dtype
+                        if (original_dtype == torch.bfloat16) and torch.distributed.get_backend(
+                            group=embedding_group[0]
+                        ) == "cpu:gloo":  # gloo backend doesn't support bfloat16
+                            weight = weight.to(torch.float32)
+                            weight.data = weight.data.cpu()
+                        original_weight = weight.clone().detach().data
+                        for group in embedding_group:
+                            weight.data.copy_(original_weight)
+                            torch.distributed.all_reduce(weight.data, group=group)
+                        if original_dtype != weight.dtype:
+                            weight = weight.to(original_dtype)
+                            weight.data = weight.data.to(cur_platform.device())
+                    ######## FlagScale End ########
 
         elif not getattr(LanguageModule, "embedding_warning_printed", False):
             logging.getLogger(__name__).warning(
@@ -331,6 +395,55 @@ class LanguageModule(MegatronModule):
         elif self.post_process:
             return self.output_layer.weight
         return None
+
+    @torch.inference_mode()
+    def compute_mtp_single_step(
+        self,
+        hidden_states: Tensor,
+        next_token_ids: Tensor,
+        position_ids: Tensor,
+        depth: Optional[int] = None,
+        eager: bool = False,
+        cache_key=None,
+    ) -> tuple:
+        """Compute a single MTP depth for speculative decoding.
+
+        This is called after speculative token verification to compute MTP
+        predictions conditioned on verified tokens only.
+
+        Args:
+            hidden_states (Tensor): Hidden states at last accepted positions.
+            next_token_ids (Tensor): Correct next token IDs [1, N].
+            position_ids (Tensor): Position IDs for the next tokens [1, N].
+            depth (int, optional): MTP depth index. Only needed when `mtp_use_repeated_layer` is
+                False (each depth uses a distinct layer). Omit for repeated-layer models so that a
+                single CUDA graph can serve all depths.
+            eager, cache_key: The `CudaGraphManager` works by monkey-patching this argument onto the
+                function signature. Explictly including them removes the need for a monkey-patch,
+                and makes it straightforward to call the same method with and without eager mode.
+                These arguments are consumed by `CudaGraphManager`, if it exists.
+
+        Returns:
+            tuple: (new_hidden_states, logits [N, 1, vocab_size]).
+        """
+        # CudaGraphManager consumes these args, if it exists
+        del eager, cache_key
+        layer_idx = 0 if depth is None else depth
+        mtp_hidden = self.mtp.layers[layer_idx].forward_single_position(
+            hidden_states=hidden_states,
+            next_token_ids=next_token_ids,
+            position_ids=position_ids,
+            embedding=self.embedding,
+        )
+
+        output_weight = None
+        if self.share_embeddings_and_output_weights:
+            output_weight = self.shared_embedding_or_output_weight()
+
+        logits, _ = self.output_layer(mtp_hidden, weight=output_weight, runtime_gather_output=True)
+        logits = self._scale_logits(logits)
+
+        return mtp_hidden, logits
 
     def sharded_state_dict(
         self,

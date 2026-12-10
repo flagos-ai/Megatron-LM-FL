@@ -10,20 +10,21 @@ from torch.nn.parameter import Parameter
 
 from megatron.core import parallel_state
 from megatron.core.dist_checkpointing.mapping import ShardedStateDict
-from megatron.core.transformer.enums import CudaGraphScope
 from megatron.core.transformer.transformer_config import TransformerConfig
 from megatron.core.transformer.utils import (
     ensure_metadata_has_dp_cp_group,
     make_sharded_tensors_for_checkpoint,
     sharded_state_dict_default,
 )
-from megatron.plugin.platform import get_platform
+from megatron.plugin.platform import get_platform  # FlagScale Modify
 
+######## FlagScale Begin ########
 cur_platform = get_platform()
 
 _FLOAT_TYPES = (torch.FloatTensor, cur_platform.FloatTensor)
 _HALF_TYPES = (torch.HalfTensor, cur_platform.HalfTensor)
 _BF16_TYPES = (torch.BFloat16Tensor, cur_platform.BFloat16Tensor)
+######## FlagScale End ########
 
 
 def param_is_not_shared(param):  # pylint: disable=missing-function-docstring
@@ -172,10 +173,7 @@ class GraphableMegatronModule(MegatronModule):
         assert isinstance(config, TransformerConfig), "config must be a TransformerConfig"
 
         # Enable cuda graphs.
-        if (
-            config.cuda_graph_impl == "local"
-            and CudaGraphScope.full_iteration not in config.cuda_graph_scope
-        ):
+        if config.cuda_graph_impl == "local":
             if hasattr(self, "create_mcore_cudagraph_manager"):
                 self.create_mcore_cudagraph_manager(config)
             else:
@@ -253,7 +251,7 @@ class GraphableMegatronModule(MegatronModule):
             (slen_per_cptp, micro_batch_size, self.config.hidden_size),
             dtype=torch.bfloat16,
             requires_grad=True,
-            device=cur_platform.current_device(),
+            device=cur_platform.current_device(),  # FlagScale Modify
         )
         return static_inputs
 
@@ -435,16 +433,30 @@ class Float16Module(MegatronModule):
         self.bf16 = config.bf16
         self.vp_size = config.virtual_pipeline_model_parallel_size
         self.vp_stage = getattr(module, 'vp_stage', None)
+        ######## FlagScale Begin ########
+        self.dualpipev_size = config.dualpipev_pipeline_model_parallel_size
+        self.dualpipev_stage = getattr(module, 'dualpipev_stage', None)
+        ######## FlagScale End ########
         self.pg_collection = getattr(module, 'pg_collection', None)
 
         if self.fp16:
-            self.add_module('module', module.half())
+            self.add_module(
+                'module',
+                convert_module_to_dtype_except_fp32_marked(
+                    module, torch.float16
+                ),  # FlagScale Modify
+            )
 
             def float16_convertor(val):
                 return val.half()
 
         elif self.bf16:
-            self.add_module('module', module.bfloat16())
+            self.add_module(
+                'module',
+                convert_module_to_dtype_except_fp32_marked(
+                    module, torch.bfloat16
+                ),  # FlagScale Modify
+            )
 
             def float16_convertor(val):
                 return val.bfloat16()
@@ -481,6 +493,12 @@ class Float16Module(MegatronModule):
             and ``fp32_output``.
         """
         from megatron.core.pipeline_parallel.utils import (
+            is_dualpipev_first_stage,  # FlagScale Modify
+        )
+        from megatron.core.pipeline_parallel.utils import (
+            is_dualpipev_last_stage,  # FlagScale Modify
+        )
+        from megatron.core.pipeline_parallel.utils import (
             is_pp_first_stage,
             is_pp_last_stage,
             is_vp_first_stage,
@@ -492,20 +510,22 @@ class Float16Module(MegatronModule):
         else:
             pp_group = self.pg_collection.pp
 
-        ######### FlagScale Begin ########
+        ######## FlagScale Begin ########
         # TODO: Fix the dualpipev import issue in the latest Megatron codebase
         if self.config.use_dualpipev:
-            from megatron.plugin.dualpipev.dualpipev_schedules import get_dualpipe_chunk
-
-            dualpipe_first_stage = is_pp_first_stage(pp_group) and get_dualpipe_chunk() == 0
-            if dualpipe_first_stage:
+            if is_dualpipev_first_stage(
+                self.dualpipev_stage, self.dualpipev_size
+            ) and is_pp_first_stage(pp_group):
                 inputs = fp32_to_float16(inputs, self.float16_convertor)
             outputs = self.module(*inputs, **kwargs)
-            dualpipe_last_stage = is_pp_last_stage(pp_group) and get_dualpipe_chunk() == 1
-            if dualpipe_last_stage:
+            if (
+                is_dualpipev_last_stage(self.dualpipev_stage, self.dualpipev_size)
+                and is_pp_first_stage(pp_group)
+                and fp32_output is True
+            ):
                 outputs = float16_to_fp32(outputs)
             return outputs
-        ######### FlagScale End ########
+        ######## FlagScale End ########
 
         if is_vp_first_stage(self.vp_stage, self.vp_size) and is_pp_first_stage(pp_group):
             inputs = fp32_to_float16(inputs, self.float16_convertor)
@@ -535,3 +555,41 @@ class Float16Module(MegatronModule):
         self, state_dict, strict=True
     ):  # pylint: disable=missing-function-docstring
         self.module.load_state_dict(state_dict, strict=strict)
+
+
+######## FlagScale Begin ########
+def mark_keep_in_fp32(tensor: torch.Tensor) -> torch.Tensor:
+    """Mark a parameter or buffer so that ``Float16Module`` keeps it in FP32.
+
+    Args:
+        tensor: The parameter or buffer to mark.
+
+    Returns:
+        The same tensor, for call-site convenience.
+    """
+    tensor.keep_in_fp32 = True
+    return tensor
+
+
+def convert_module_to_dtype_except_fp32_marked(
+    module: torch.nn.Module, dtype: torch.dtype
+) -> torch.nn.Module:
+    """Cast floating-point parameters and buffers except those marked to stay in FP32.
+
+    Args:
+        module: The module to convert in place.
+        dtype: The target floating-point dtype.
+
+    Returns:
+        The converted module.
+    """
+    return module._apply(
+        lambda tensor: (
+            tensor.to(dtype)
+            if tensor.is_floating_point() and not getattr(tensor, 'keep_in_fp32', False)
+            else tensor
+        )
+    )
+
+
+######## FlagScale End ########

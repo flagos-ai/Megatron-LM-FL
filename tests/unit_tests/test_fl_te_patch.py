@@ -47,8 +47,8 @@ class _FakeLayerNormLinear:
 def test_layernorm_linear_patch_explicitly_packs_input_and_ln_out(monkeypatch):
     packed = []
 
-    def pack(tensor, op_name=None):
-        packed.append((tensor, op_name))
+    def pack(tensor, op_name=None, tensor_name=None):
+        packed.append((tensor, op_name, tensor_name))
         return ("packed", tensor)
 
     monkeypatch.setattr(offload, "pack_hook", pack)
@@ -66,8 +66,8 @@ def test_layernorm_linear_patch_explicitly_packs_input_and_ln_out(monkeypatch):
         saved = _FakeLayerNormLinear.forward(ctx, *values)
 
         assert packed == [
-            (values[0], "LayerNormLinear"),
-            (values[5], "LayerNormLinear"),
+            (values[0], "LayerNormLinear", None),
+            (values[5], "LayerNormLinear", "ln_out"),
         ]
         assert saved == (values[1], values[2], values[3], values[4], values[6], values[7])
 
