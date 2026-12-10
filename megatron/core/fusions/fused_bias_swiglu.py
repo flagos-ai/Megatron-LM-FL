@@ -172,7 +172,7 @@ class BiasSwiGLUFunction(torch.autograd.Function):
 
     @staticmethod
     @nvtx_decorator()
-    def forward(ctx, input, bias, fp8_input_store, cpu_offload_input, clamp_value):
+    def forward(ctx, input, bias, fp8_input_store, cpu_offload_input, clamp_value=None):
         """Forward pass of biased SwiGLU activation.
 
         Args:
@@ -231,7 +231,7 @@ class SwiGLUFunction(torch.autograd.Function):
 
     @staticmethod
     @nvtx_decorator()
-    def forward(ctx, input, fp8_input_store, cpu_offload_input, clamp_value):
+    def forward(ctx, input, fp8_input_store, cpu_offload_input, clamp_value=None):
         """Forward pass of SwiGLU activation.
 
         Args:
@@ -249,7 +249,11 @@ class SwiGLUFunction(torch.autograd.Function):
         input_for_backward = input.to(torch.float8_e4m3fn) if fp8_input_store else input
         if cpu_offload_input:
             input_for_backward.activation_offloading = True
-        ctx.save_for_backward(input_for_backward)
+        from megatron.plugin.fl_offload.offload import maybe_pack_scoped_tensor
+
+        ctx.fl_tensor_pack = maybe_pack_scoped_tensor(input_for_backward)
+        if ctx.fl_tensor_pack is None:
+            ctx.save_for_backward(input_for_backward)
         ctx.ori_input_dtype = input.dtype
         ctx.fp8_input_store = fp8_input_store
         ctx.clamp_value = clamp_value
@@ -273,7 +277,12 @@ class SwiGLUFunction(torch.autograd.Function):
                 - None for cpu_offload_input parameter
                 - None for clamp_value parameter
         """
-        input = ctx.saved_tensors[0]
+        if ctx.fl_tensor_pack is None:
+            input = ctx.saved_tensors[0]
+        else:
+            from megatron.plugin.fl_offload.offload import unpack_hook
+
+            input = unpack_hook(ctx.fl_tensor_pack)
         input = input.to(ctx.ori_input_dtype) if ctx.fp8_input_store else input
         if ctx.clamp_value is not None and ctx.clamp_value > 0:
             tmp = clamped_swiglu_back(grad_output, input, ctx.clamp_value)
@@ -284,9 +293,12 @@ class SwiGLUFunction(torch.autograd.Function):
 
 class WeightedSwiGLUFunction(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, input, weights, fp8_input_store, clamp_value):
+    def forward(ctx, input, weights, fp8_input_store, clamp_value=None):
         input_for_backward = input.to(torch.float8_e4m3fn) if fp8_input_store else input
-        ctx.save_for_backward(input_for_backward, weights)
+        from megatron.plugin.fl_offload.offload import pack_hook
+
+        ctx.tensor_pack = pack_hook(input_for_backward, op_name="swiglu")
+        ctx.save_for_backward(weights)
         ctx.ori_input_dtype = input.dtype
         ctx.fp8_input_store = fp8_input_store
         ctx.clamp_value = clamp_value
@@ -298,7 +310,10 @@ class WeightedSwiGLUFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output):
-        input, weights = ctx.saved_tensors
+        from megatron.plugin.fl_offload.offload import unpack_hook
+
+        input = unpack_hook(ctx.tensor_pack)
+        (weights,) = ctx.saved_tensors
         input = input.to(ctx.ori_input_dtype) if ctx.fp8_input_store else input
         if ctx.clamp_value is not None and ctx.clamp_value > 0:
             tmp, wgrad = clamped_weighted_swiglu_back(grad_output, input, weights, ctx.clamp_value)
