@@ -433,6 +433,24 @@ class TopKRouter(Router):
         if global_aux_loss_coeff == 0:
             return probs
 
+        if getattr(self, "_allow_async_global_aux", False):
+            local_tokens_per_expert = routing_map.sum(dim=0)
+            buf = local_tokens_per_expert.clone()
+            if self.tp_dp_cp_group.size() > 1:
+                work = torch.distributed.all_reduce(buf, group=self.tp_dp_cp_group, async_op=True)
+            else:
+                work = None
+            self._pending_global_aux = (
+                work,
+                buf,
+                local_tokens_per_expert,
+                scores_for_aux_loss,
+                routing_map.shape[0],
+                with_padding_mask,
+                global_aux_loss_coeff,
+            )
+            return probs
+
         # Use unified function to compute tokens_per_expert and num_tokens
         global_tokens_per_expert, local_num_tokens, total_num_tokens = (
             get_tokens_per_expert_and_token_count(
@@ -466,6 +484,51 @@ class TopKRouter(Router):
             valid_token_count=local_num_tokens,
         )
         return probs
+
+    def finish_pending_global_aux_loss(self, output: torch.Tensor) -> torch.Tensor:
+        """Wait for an in-flight global_aux_loss all-reduce and attach it to output."""
+        pending = getattr(self, "_pending_global_aux", None)
+        if pending is None:
+            return output
+        self._pending_global_aux = None
+        (
+            work,
+            global_tokens_per_expert,
+            local_tokens_per_expert,
+            scores_for_aux_loss,
+            n_local_rows,
+            with_padding_mask,
+            global_aux_loss_coeff,
+        ) = pending
+        if work is not None:
+            work.wait()
+        if with_padding_mask:
+            local_num_tokens = local_tokens_per_expert.sum() / self.topk
+            total_num_tokens = global_tokens_per_expert.sum() / self.topk
+        else:
+            local_num_tokens = n_local_rows
+            total_num_tokens = local_num_tokens * self.tp_dp_cp_group.size()
+        self.global_tokens_per_expert += global_tokens_per_expert
+        self.ga_steps += 1
+        averated_tokens_per_expert = self.global_tokens_per_expert / self.ga_steps
+        global_aux_loss = switch_load_balancing_loss_func(
+            probs=scores_for_aux_loss,
+            tokens_per_expert=averated_tokens_per_expert,
+            total_num_tokens=total_num_tokens,
+            topk=self.topk,
+            num_experts=self.config.num_moe_experts,
+            moe_aux_loss_coeff=global_aux_loss_coeff,
+            fused=self.config.moe_router_fusion,
+        )
+        return self.attach_and_log_load_balancing_loss(
+            output,
+            global_aux_loss_coeff,
+            global_aux_loss,
+            "global_load_balancing_loss",
+            self.tp_dp_cp_group,
+            needs_dp_avg=False,
+            valid_token_count=local_num_tokens,
+        )
 
     def attach_and_log_load_balancing_loss(
         self,
