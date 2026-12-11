@@ -28,7 +28,7 @@ from megatron.core.ssm.mamba_context_parallel import (
     _redo_attention_load_balancing,
     _undo_attention_load_balancing,
 )
-from megatron.core.tensor_parallel import get_cuda_rng_tracker
+from megatron.core.tensor_parallel import all_to_all, get_cuda_rng_tracker
 from megatron.core.transformer import TransformerConfig
 from megatron.core.transformer.identity_op import IdentityOp
 from megatron.core.transformer.module import MegatronModule
@@ -87,6 +87,7 @@ class GatedDeltaNet(MegatronModule):
         A_init_range: Tuple[float, float] = (1, 16),
         pg_collection: ProcessGroupCollection = None,
         name: str | None = None,
+        cp_comm_type: Optional[str] = None,
     ):
         """
         Args:
@@ -101,6 +102,8 @@ class GatedDeltaNet(MegatronModule):
             pg_collection: The required process groups to use for tensor model parallel and context
                 parallel.
             name (str | None): module instance name passed top-down from its paranet module
+            cp_comm_type: Accepted from TransformerLayer for hybrid attention models.
+                GDN always uses its sequence/head all-to-all exchange internally.
         """
 
         if not HAVE_FLA:
@@ -886,20 +889,37 @@ def tensor_a2a_cp2hp(
         tensor.dim() == 3
     ), f"tensor_a2a_cp2hp only supports 3-d input tensor for now, but got {tensor.dim()=}"
 
-    # Split first if needed.
+    # Split first if needed; pack CP-divisible sections into a single equal-split all-to-all.
     if split_sections is not None:
-        inputs = torch.split(tensor, split_sections, dim=head_dim)
-        outputs = []
-        for x in inputs:
-            x = tensor_a2a_cp2hp(
-                x,
-                seq_dim=seq_dim,
-                head_dim=head_dim,
-                cp_group=cp_group,
-                undo_attention_load_balancing=False,
-            )
-            outputs.append(x)
-        tensor = torch.cat(outputs, dim=head_dim)
+        if (
+            isinstance(split_sections, (list, tuple))
+            and tensor.is_cuda
+            and tensor.shape[0] > 0
+            and len(split_sections) > 1
+            and sum(split_sections) == tensor.shape[-1]
+            and all(sec > 0 and sec % cp_size == 0 for sec in split_sections)
+        ):
+            length, batch, width = tensor.shape
+            local_width = width // cp_size
+            slices = [
+                part.reshape(length, batch, cp_size, sec // cp_size).permute(2, 0, 1, 3)
+                for part, sec in zip(torch.split(tensor, split_sections, dim=-1), split_sections)
+            ]
+            packed = torch.cat(slices, dim=-1).reshape(cp_size * length * batch, local_width)
+            tensor = all_to_all(cp_group, packed).reshape(length * cp_size, batch, local_width)
+        else:
+            inputs = torch.split(tensor, split_sections, dim=head_dim)
+            outputs = []
+            for x in inputs:
+                x = tensor_a2a_cp2hp(
+                    x,
+                    seq_dim=seq_dim,
+                    head_dim=head_dim,
+                    cp_group=cp_group,
+                    undo_attention_load_balancing=False,
+                )
+                outputs.append(x)
+            tensor = torch.cat(outputs, dim=head_dim)
     else:
         tensor = _all_to_all_cp2hp(tensor, cp_group)
 

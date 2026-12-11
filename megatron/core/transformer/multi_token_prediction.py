@@ -758,10 +758,15 @@ def process_mtp_loss(
             # per-token gradient weighting, we normalize by the rolled token count
             # and re-scale by the original token count.
             # Avoid division by zero
-            num_tokens_safe = torch.clamp(num_tokens, min=1)
-            mtp_loss_normalized = (
-                mtp_loss_scale * mtp_loss * (original_num_tokens / num_tokens_safe)
-            )
+            # CP shards can contain different numbers of valid tokens. Use one
+            # global ratio so changing CP does not change the MTP objective.
+            if cp_group is not None and cp_group.size() > 1:
+                token_counts = torch.stack((original_num_tokens, num_tokens))
+                torch.distributed.all_reduce(token_counts, group=cp_group)
+                normalization = token_counts[0] / token_counts[1].clamp(min=1)
+            else:
+                normalization = original_num_tokens / num_tokens.clamp(min=1)
+            mtp_loss_normalized = mtp_loss_scale * mtp_loss * normalization
             hidden_states = MTPLossAutoScaler.apply(hidden_states, mtp_loss_normalized)
         else:
             safe_num_tokens = num_tokens.clamp(min=1)
