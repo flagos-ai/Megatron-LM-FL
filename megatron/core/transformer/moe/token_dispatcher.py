@@ -1,6 +1,7 @@
 # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 import logging
+import os
 from abc import ABC, abstractmethod
 from typing import List, Optional, Tuple
 
@@ -280,6 +281,34 @@ class MoEAllGatherTokenDispatcher(MoETokenDispatcher):
                 self.routing_map = gather_from_sequence_parallel_region(
                     self.routing_map, group=self.tp_ep_group
                 )
+                if os.environ.get("MEGATRON_MOE_ASYNC_TPE_D2H", "0") == "1":
+                    self.local_map = self.routing_map[
+                        :, self.local_expert_indices[0] : self.local_expert_indices[-1] + 1
+                    ].contiguous()
+                    tpe_gpu = self.local_map.sum(dim=0).long()
+                    streams = getattr(type(self), "_tpe_dtoh_streams", None)
+                    if streams is None:
+                        streams = {}
+                        type(self)._tpe_dtoh_streams = streams
+                    dstream = streams.get(tpe_gpu.device)
+                    if dstream is None:
+                        dstream = torch.cuda.Stream(device=tpe_gpu.device)
+                        streams[tpe_gpu.device] = dstream
+                    pinned = getattr(self, "_tpe_pinned", None)
+                    if pinned is None or pinned.shape != tpe_gpu.shape:
+                        pinned = torch.empty(tpe_gpu.shape, dtype=torch.long, pin_memory=True)
+                        self._tpe_pinned = pinned
+                    ev = getattr(self, "_tpe_event", None)
+                    if ev is None:
+                        ev = torch.cuda.Event()
+                        self._tpe_event = ev
+                    main_stream = torch.cuda.current_stream(device=tpe_gpu.device)
+                    dstream.wait_stream(main_stream)
+                    tpe_gpu.record_stream(dstream)
+                    with torch.cuda.stream(dstream):
+                        pinned.copy_(tpe_gpu, non_blocking=True)
+                        ev.record(dstream)
+                    self._tpe_async_ready = True
 
             ## local_probs calculation
             # max_prob: [S/TP*B, num_experts] -> global_probs: [S*B*EP, num_experts]
@@ -298,16 +327,23 @@ class MoEAllGatherTokenDispatcher(MoETokenDispatcher):
         """
         self.hidden_shape_before_permute = hidden_states.shape
 
-        # The routing map and probs that for local experts.
-        self.local_map = self.routing_map[
-            :, self.local_expert_indices[0] : self.local_expert_indices[-1] + 1
-        ].contiguous()
-        # probs of global token assignment to local experts.
-        self.local_probs = probs[
-            :, self.local_expert_indices[0] : self.local_expert_indices[-1] + 1
-        ].contiguous()
-
-        tokens_per_expert = self.local_map.sum(dim=0).long().cpu()
+        if getattr(self, "_tpe_async_ready", False):
+            self._tpe_async_ready = False
+            self.local_probs = probs[
+                :, self.local_expert_indices[0] : self.local_expert_indices[-1] + 1
+            ].contiguous()
+            self._tpe_event.synchronize()
+            tokens_per_expert = self._tpe_pinned.clone()
+        else:
+            # The routing map and probs that for local experts.
+            self.local_map = self.routing_map[
+                :, self.local_expert_indices[0] : self.local_expert_indices[-1] + 1
+            ].contiguous()
+            # probs of global token assignment to local experts.
+            self.local_probs = probs[
+                :, self.local_expert_indices[0] : self.local_expert_indices[-1] + 1
+            ].contiguous()
+            tokens_per_expert = self.local_map.sum(dim=0).long().cpu()
 
         permuted_local_hidden_states, _, self.reversed_local_input_permutation_mapping, _, _ = (
             permute(
@@ -352,9 +388,14 @@ class MoEAllGatherTokenDispatcher(MoETokenDispatcher):
         """
         # Unpermute the tokens across ranks.
         if self.tp_size > 1 or self.ep_size > 1:
-            hidden_states = reduce_scatter_to_sequence_parallel_region(
-                hidden_states.to(self.local_probs.dtype), group=self.tp_ep_group
-            ).to(hidden_states.dtype)
+            if os.environ.get("MEGATRON_MOE_AG_KEEP_COMBINE_DTYPE", "0") == "1":
+                hidden_states = reduce_scatter_to_sequence_parallel_region(
+                    hidden_states, group=self.tp_ep_group
+                )
+            else:
+                hidden_states = reduce_scatter_to_sequence_parallel_region(
+                    hidden_states.to(self.local_probs.dtype), group=self.tp_ep_group
+                ).to(hidden_states.dtype)
         return hidden_states
 
     def combine_postprocess(self, hidden_states):
