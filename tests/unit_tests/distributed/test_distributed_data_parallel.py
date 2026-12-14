@@ -31,6 +31,25 @@ def test_supervised_token_lm_head_rejects_overlap_param_gather():
         DistributedDataParallel(config, ddp_config, torch.nn.Linear(4, 4))
 
 
+def test_sequence_local_shared_expert_rejects_overlap_param_gather():
+    config = TransformerConfig(
+        num_layers=1,
+        hidden_size=128,
+        num_attention_heads=4,
+        tensor_model_parallel_size=2,
+        sequence_parallel=True,
+        add_bias_linear=False,
+        num_moe_experts=4,
+        moe_shared_expert_intermediate_size=64,
+        moe_shared_expert_sequence_local=True,
+    )
+    ddp_config = DistributedDataParallelConfig(
+        use_distributed_optimizer=True, overlap_grad_reduce=True, overlap_param_gather=True
+    )
+    with pytest.raises(ValueError, match="moe_shared_expert_sequence_local.*overlap_param_gather"):
+        DistributedDataParallel(config, ddp_config, torch.nn.Linear(4, 4))
+
+
 # Test model for testing DDP
 class TestModel(torch.nn.Module):
     def __init__(self, input_dim, output_dim):

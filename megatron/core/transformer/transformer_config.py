@@ -841,6 +841,9 @@ class TransformerConfig(ModelParallelConfig):
     """Enable gate for shared expert. Only effective when 
     moe-shared-expert-intermediate-size is set."""
 
+    moe_shared_expert_sequence_local: bool = False
+    """Gather shared expert weights over TP and compute on the local sequence shard."""
+
     moe_shared_expert_overlap: bool = False
     """Enable overlapping between shared expert computations and dispatcher communications.
     Without this, the shared experts execute before the router. 
@@ -1808,6 +1811,22 @@ class TransformerConfig(ModelParallelConfig):
                 raise ValueError(
                     "Flex token dispatcher with deepep backend does not support "
                     "moe_pad_expert_input_to_capacity"
+                )
+
+        if self.moe_shared_expert_sequence_local:
+            if (
+                not self.moe_shared_expert_intermediate_size
+                or not self.sequence_parallel
+                or self.tensor_model_parallel_size <= 1
+            ):
+                raise ValueError(
+                    "moe_shared_expert_sequence_local requires a shared expert, TP > 1 "
+                    "and sequence parallelism."
+                )
+            if self.add_bias_linear or self.fp8 or self.fp4 or self.delay_wgrad_compute:
+                raise ValueError(
+                    "moe_shared_expert_sequence_local requires bias-free, unquantized "
+                    "linears without delayed weight gradients."
                 )
 
         if self.moe_shared_expert_intermediate_size is not None:
