@@ -14,7 +14,8 @@ from tests.unit_tests.test_utilities import Utils
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_supervised_tokens_match_dense_head(empty):
+@pytest.mark.parametrize("chunked_fused_ce", [False, True])
+def test_supervised_tokens_match_dense_head(empty, chunked_fused_ce):
     Utils.initialize_model_parallel(2, 1)
     try:
         model_parallel_cuda_manual_seed(1234)
@@ -53,6 +54,10 @@ def test_supervised_tokens_match_dense_head(empty):
         mask = labels < 0 if empty else labels % 5 < 2
         loss = model.compute_language_model_loss(labels, head(x)[0])
         expected = torch.autograd.grad((loss * mask).sum(), (x, head.weight))
+        if chunked_fused_ce:
+            config.cross_entropy_loss_fusion = True
+            config.chunked_cross_entropy = True
+            config.cross_entropy_chunk_size = 7
         actual = GPTModel._supervised_token_loss(model, x, labels, mask, None)
         grads = torch.autograd.grad((actual * mask).sum(), (x, head.weight))
         torch.testing.assert_close(actual, loss * mask, atol=1e-5, rtol=1e-5)

@@ -20,6 +20,13 @@ class VocabParallelCrossEntropy:
     """
 
     @staticmethod
+    def prepare_chunk(logits: torch.Tensor) -> torch.Tensor:
+        """Protect saved logits from the in-place FP32 softmax used by both CE paths."""
+        if logits.dtype == torch.float32:
+            return logits.clone(memory_format=torch.contiguous_format)
+        return logits.contiguous()
+
+    @staticmethod
     def calculate_logits_max(
         vocab_parallel_logits: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -266,7 +273,9 @@ class _VocabParallelCrossEntropyChunked(torch.autograd.Function):
             masked_target_1d : [chunk_size * batch], int64
         """
         # Step 1 — convert to fp32 and find per-position max
-        chunk_logits, logits_max = VocabParallelCrossEntropy.calculate_logits_max(chunk_logits_bf16)
+        chunk_logits, logits_max = VocabParallelCrossEntropy.calculate_logits_max(
+            VocabParallelCrossEntropy.prepare_chunk(chunk_logits_bf16)
+        )
         torch.distributed.all_reduce(
             logits_max, op=torch.distributed.ReduceOp.MAX, group=get_tensor_model_parallel_group()
         )
@@ -372,7 +381,7 @@ class _VocabParallelCrossEntropyChunked(torch.autograd.Function):
         seq_len = vocab_parallel_logits.size(0)
 
         # Gradient tensor — same shape and dtype as the input logits (bf16)
-        grad_input = torch.zeros_like(vocab_parallel_logits)
+        grad_input = torch.empty_like(vocab_parallel_logits)
 
         for start in range(0, seq_len, chunk_size):
             end = min(start + chunk_size, seq_len)
@@ -412,7 +421,8 @@ class _VocabParallelCrossEntropyChunked(torch.autograd.Function):
                 )
 
             grad_input[start:end] = chunk_grad_input
-            # softmax and intermediate tensors freed here
+            # Drop all views of this chunk's FP32 storage before allocating the next.
+            del softmax, grad_2d, chunk_grad_input
 
         # Return gradients for (vocab_parallel_logits, target, label_smoothing, chunk_size)
         return grad_input, None, None, None
@@ -443,8 +453,10 @@ def vocab_parallel_cross_entropy_chunked(
         chunk=4096: ~4.4 GiB peak  (58% reduction)
         chunk=8192: ~5.4 GiB peak  (49% reduction)
     """
+    if type(chunk_size) is not int or chunk_size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
     return _VocabParallelCrossEntropyChunked.apply(
-        vocab_parallel_logits, target, label_smoothing, chunk_size
+        vocab_parallel_logits, target.contiguous(), label_smoothing, chunk_size
     )
 
 

@@ -248,7 +248,8 @@ class ModelParallelConfig:
        used, and freed before the next chunk is processed. The backward pass
        recomputes the softmax per chunk (activation recompute style) instead of
        storing the full fp32 softmax from the forward pass.
-       Cannot be used together with cross_entropy_loss_fusion.
+       Supports unfused CE and native fused CE. Native fused CE saves per-token
+       normalization statistics so backward needs no additional TP collectives.
        Defaults to False.
     """
 
@@ -439,6 +440,15 @@ class ModelParallelConfig:
         See https://docs.python.org/3/library/dataclasses.html#post-init-processing for more
         details.
         """
+        if self.chunked_cross_entropy:
+            if type(self.cross_entropy_chunk_size) is not int or self.cross_entropy_chunk_size <= 0:
+                raise ValueError("cross_entropy_chunk_size must be a positive integer")
+            if self.cross_entropy_loss_fusion and self.cross_entropy_fusion_impl != 'native':
+                raise ValueError(
+                    f"chunked_cross_entropy cannot use {self.cross_entropy_fusion_impl!r} fusion. "
+                    "Set cross_entropy_fusion_impl='native' or disable cross_entropy_loss_fusion."
+                )
+
         if self.sequence_parallel:
             if self.tensor_model_parallel_size <= 1:
                 raise ValueError("Cannot use sequence parallelism without tensor parallelism")
