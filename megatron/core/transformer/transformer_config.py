@@ -479,6 +479,10 @@ class TransformerConfig(ModelParallelConfig):
     - An integer N: Represents a (N-1):N ratio, meaning (N-1) LA layers for every 1 SDPA layer
     - A list that defines a custom pattern, e.g.: [1,1,1,0,1,1,1,0,1,1,1,0]"""
 
+    gqa_kv_only: bool = False
+    """Keep query and gate rows local and gather only KV within each query group when
+    tensor parallelism exceeds the number of KV heads."""
+
     supervised_token_lm_head: bool = False
     """During training project only loss-bearing positions in a vocab-parallel LM head."""
 
@@ -1469,6 +1473,20 @@ class TransformerConfig(ModelParallelConfig):
                 f"num_query_groups ({self.num_query_groups}) must be a multiple or divisor of "
                 f"tensor_model_parallel_size ({self.tensor_model_parallel_size})."
             )
+
+        if self.gqa_kv_only:
+            if self.tensor_model_parallel_size <= self.num_query_groups:
+                raise ValueError("gqa_kv_only requires more TP ranks than KV heads.")
+            ranks_per_head = self.tensor_model_parallel_size // self.num_query_groups
+            if (2 * self.kv_channels) % ranks_per_head:
+                raise ValueError("gqa_kv_only requires KV rows divisible by the ranks per KV head.")
+            if self.qk_layernorm_hidden_dim or self.qk_clip or self.fused_single_qkv_rope:
+                raise ValueError(
+                    "gqa_kv_only is incompatible with qk_layernorm_hidden_dim, qk_clip "
+                    "and fused_single_qkv_rope."
+                )
+            if self.fp8_param or self.fp4_param:
+                raise ValueError("gqa_kv_only requires unquantized QKV parameters.")
 
         if self.dsa_indexer_weights_proj_output_dtype not in ("bf16", "fp32"):
             raise ValueError(
