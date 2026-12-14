@@ -841,8 +841,10 @@ class TransformerConfig(ModelParallelConfig):
     """Enable gate for shared expert. Only effective when 
     moe-shared-expert-intermediate-size is set."""
 
+    ######## FlagScale Begin ########
     moe_shared_expert_sequence_local: bool = False
     """Gather shared expert weights over TP and compute on the local sequence shard."""
+    ######## FlagScale End ########
 
     moe_shared_expert_overlap: bool = False
     """Enable overlapping between shared expert computations and dispatcher communications.
@@ -1813,6 +1815,7 @@ class TransformerConfig(ModelParallelConfig):
                     "moe_pad_expert_input_to_capacity"
                 )
 
+        ######## FlagScale Begin ########
         if self.moe_shared_expert_sequence_local:
             if (
                 not self.moe_shared_expert_intermediate_size
@@ -1823,11 +1826,18 @@ class TransformerConfig(ModelParallelConfig):
                     "moe_shared_expert_sequence_local requires a shared expert, TP > 1 "
                     "and sequence parallelism."
                 )
-            if self.add_bias_linear or self.fp8 or self.fp4 or self.delay_wgrad_compute:
+            if (
+                self.add_bias_linear
+                or self.fp8
+                or self.fp4
+                or self.quant_recipe is not None
+                or self.delay_wgrad_compute
+            ):
                 raise ValueError(
                     "moe_shared_expert_sequence_local requires bias-free, unquantized "
                     "linears without delayed weight gradients."
                 )
+        ######## FlagScale End ########
 
         if self.moe_shared_expert_intermediate_size is not None:
             if self.moe_shared_expert_intermediate_size <= 0:

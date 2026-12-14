@@ -1,27 +1,58 @@
 # Copyright (c) 2026, BAAI. All rights reserved.
 
+######## FlagScale Begin ########
 from dataclasses import replace
 
 import pytest
 import torch
 import torch.nn.functional as F
 
+from megatron.core.dist_checkpointing.dict_utils import nested_values
+from megatron.core.dist_checkpointing.mapping import ShardedTensor, apply_factories
+from megatron.core.distributed import DistributedDataParallel, DistributedDataParallelConfig
 from megatron.core.extensions.transformer_engine import (
     HAVE_TE,
     TEColumnParallelLinear,
     TERowParallelLinear,
 )
+from megatron.core.parallel_state import get_data_parallel_group
 from megatron.core.tensor_parallel.layers import ColumnParallelLinear, RowParallelLinear
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer.mlp import MLPSubmodules
 from megatron.core.transformer.moe.moe_utils import get_default_pg_collection
-from megatron.core.transformer.moe.shared_experts import (
-    SharedExpertMLP,
-    SharedExpertState,
+from megatron.core.transformer.moe.sequence_local import (
     _SequenceLocalLinear,
+    sequence_local_submodules,
 )
+from megatron.core.transformer.moe.shared_experts import SharedExpertMLP, SharedExpertState
 from megatron.core.transformer.transformer_config import TransformerConfig
 from tests.unit_tests.test_utilities import Utils
+
+
+def test_sequence_local_shared_expert_rejects_overlap_param_gather():
+    config = TransformerConfig(
+        num_layers=1,
+        hidden_size=128,
+        num_attention_heads=4,
+        tensor_model_parallel_size=2,
+        sequence_parallel=True,
+        add_bias_linear=False,
+        num_moe_experts=4,
+        moe_shared_expert_intermediate_size=64,
+        moe_shared_expert_sequence_local=True,
+    )
+    ddp_config = DistributedDataParallelConfig(
+        use_distributed_optimizer=True, overlap_grad_reduce=True, overlap_param_gather=True
+    )
+    with pytest.raises(ValueError, match="moe_shared_expert_sequence_local.*overlap_param_gather"):
+        DistributedDataParallel(config, ddp_config, torch.nn.Linear(4, 4))
+
+
+def test_sequence_local_rejects_custom_projections():
+    """Do not silently replace a custom projection's forward method."""
+    spec = MLPSubmodules(linear_fc1=torch.nn.Linear, linear_fc2=RowParallelLinear)
+    with pytest.raises(ValueError, match="standard MCore or TE"):
+        sequence_local_submodules(spec)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
@@ -37,6 +68,7 @@ class TestSequenceLocalSharedExperts:
             (2, False, False, False, False),
             (2, False, False, True, True),
             (2, False, True, True, False),
+            (8, True, False, True, True),
             (8, True, True, True, True),
         ],
     )
@@ -83,9 +115,26 @@ class TestSequenceLocalSharedExperts:
             gate,
             pgs,
         ).cuda()
+        assert spec.linear_fc1 is type(reference.linear_fc1)
+        assert spec.linear_fc2 is type(reference.linear_fc2)
+        assert isinstance(local.linear_fc1, spec.linear_fc1)
+        assert isinstance(local.linear_fc2, spec.linear_fc2)
         local.load_state_dict(reference.state_dict(), strict=True)
         assert dict(local.named_parameters()).keys() == dict(reference.named_parameters()).keys()
+
+        def shard_layout(model):
+            metadata = {"dp_cp_group": get_data_parallel_group(with_context_parallel=True)}
+            shards = model.sharded_state_dict(metadata=metadata)
+            apply_factories(shards)  # Expand the SwiGLU gate and up shards.
+            return [t.without_data() for t in nested_values(shards) if isinstance(t, ShardedTensor)]
+
+        assert shard_layout(local) == shard_layout(reference)
         generator = torch.Generator(device="cuda").manual_seed(82 + pgs.tp.rank())
+
+        # Both paths should call each projection once, preserving forward pre-hooks.
+        calls = []
+        local.linear_fc1.register_forward_pre_hook(lambda *_: calls.append("fc1"))
+        local.linear_fc2.register_forward_pre_hook(lambda *_: calls.append("fc2"))
 
         # Different pack lengths exercise reuse of the overlap state machine.
         for rows in (13, 19):
@@ -106,6 +155,8 @@ class TestSequenceLocalSharedExperts:
             else:
                 y = local(x)
 
+            assert calls == ["fc1", "fc2"]
+            calls.clear()
             grads = torch.autograd.grad(y, (x, *local.parameters()), dy)
             grads_ref = torch.autograd.grad(y_ref, (x_ref, *reference.parameters()), dy)
             for actual, expected in zip((y, *grads), (y_ref, *grads_ref)):
@@ -151,3 +202,6 @@ class TestSequenceLocalSharedExperts:
             else:
                 expected.add_(dense_grad.chunk(2, dim=1)[rank])
             torch.testing.assert_close(weight.main_grad, expected, rtol=1e-5, atol=1e-5)
+
+
+######## FlagScale End ########

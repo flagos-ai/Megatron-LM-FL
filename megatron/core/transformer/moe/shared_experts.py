@@ -99,73 +99,6 @@ class _BackwardStreamWait(torch.autograd.Function):
         return grad_output, None
 
 
-class _SequenceLocalLinear(torch.autograd.Function):
-    """Compute on local tokens while retaining TP parameter and optimizer shards."""
-
-    @staticmethod
-    def forward(ctx, x, weight, group, column_parallel, gated):
-        """Gather TP weight shards and apply the full projection to local tokens."""
-        # FC2 is partitioned along its input dimension. Transpose it so that
-        # both collectives concatenate along the leading dimension.
-        shard = weight if column_parallel else weight.t()
-        full = shard.new_empty((group.size() * shard.size(0), shard.size(1)))
-        torch.distributed.all_gather_into_tensor(full, shard.contiguous(), group=group)
-        if not column_parallel:
-            full = full.t()
-        elif gated:
-            # [rank, gate/up, rows, hidden] -> [gate/up, rank, rows, hidden]
-            full = full.view(group.size(), 2, -1, weight.size(1)).transpose(0, 1).reshape_as(full)
-
-        ctx.save_for_backward(x, full)
-        ctx.group = group
-        ctx.column_parallel = column_parallel
-        ctx.gated = gated
-        # Saved-tensor hooks may return a new Tensor without the DDP attributes.
-        # The post-accumulate hook must see the flag on the original parameter.
-        ctx.ddp_weight = weight if hasattr(weight, 'grad_added_to_main_grad') else None
-        return F.linear(x, full)
-
-    @staticmethod
-    def backward(ctx, grad_output):
-        """Compute local input gradients and reduce-scatter weight gradients across TP."""
-        x, full = ctx.saved_tensors
-        grad_input = grad_output.matmul(full) if ctx.needs_input_grad[0] else None
-        if not ctx.needs_input_grad[1]:
-            return grad_input, None, None, None, None
-
-        # Accumulate dW in FP32 before summing contributions from the TP ranks.
-        dy = grad_output.reshape(-1, grad_output.size(-1))
-        x = x.reshape(-1, x.size(-1))
-        if x.is_cuda and x.dtype in (torch.bfloat16, torch.float16) and is_torch_min_version("2.9"):
-            grad = torch.mm(dy.t(), x, out_dtype=torch.float32)
-        else:
-            grad = torch.mm(dy.float().t(), x.float())
-
-        size = ctx.group.size()
-        if not ctx.column_parallel:
-            grad = grad.t().contiguous()
-        elif ctx.gated:
-            grad = grad.view(2, size, -1, grad.size(1)).transpose(0, 1).reshape_as(grad)
-        shard = grad.new_empty((grad.size(0) // size, grad.size(1)))
-        torch.distributed.reduce_scatter_tensor(shard, grad, group=ctx.group)
-        if not ctx.column_parallel:
-            shard = shard.t()
-
-        weight = ctx.ddp_weight
-        if weight is None:
-            grad_weight = shard.to(full.dtype)
-        else:
-            weight.main_grad.add_(shard)
-            weight.grad_added_to_main_grad = True
-            # Keep DDP's overlap_grad_reduce hook on the autograd thread. It
-            # adds the returned gradient only for parameters with zero_out_wgrad.
-            if getattr(weight, 'zero_out_wgrad', False):
-                grad_weight = torch.zeros_like(weight)
-            else:
-                grad_weight = torch.empty_like(weight)
-        return grad_input, grad_weight, None, None, None
-
-
 class SharedExpertMLP(MLP):
     """
     MLP layer for Shared Experts.
@@ -192,6 +125,12 @@ class SharedExpertMLP(MLP):
         "please set '--disable-bias-linear' instead."
 
         config.ffn_hidden_size = config.moe_shared_expert_intermediate_size
+        ######## FlagScale Begin ########
+        if config.moe_shared_expert_sequence_local:
+            from megatron.core.transformer.moe.sequence_local import sequence_local_submodules
+
+            submodules = sequence_local_submodules(submodules)
+        ######## FlagScale End ########
         # TODO(Hepteract): pass pg_collection to MLP after refactoring MLP
         super().__init__(config=config, submodules=submodules, tp_group=pg_collection.tp, name=name)
 
@@ -261,12 +200,7 @@ class SharedExpertMLP(MLP):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """Forward function"""
-        if self.config.moe_shared_expert_sequence_local:
-            intermediate, bias = self._linear(self.linear_fc1, hidden_states, column_parallel=True)
-            intermediate = self._activate(intermediate, bias)
-            output, _ = self._linear(self.linear_fc2, intermediate, column_parallel=False)
-        else:
-            output, _ = super().forward(hidden_states)
+        output, _ = super().forward(hidden_states)
         if self.use_shared_expert_gate:
             logits = torch.nn.functional.linear(hidden_states, self.gate_weight)
             gate_score = torch.nn.functional.sigmoid(logits)
@@ -300,7 +234,7 @@ class SharedExpertMLP(MLP):
     @overlap_state_check(SharedExpertState.IDLE, SharedExpertState.PRE_FORWARD_COMM_DONE)
     def pre_forward_comm(self, input, wait_current_stream=True):
         """
-        Gather SP inputs before forward unless the shared expert runs on local tokens.
+        All Gather for SP before forward.
         This function is used to overlap shared experts with the dispatcher.
         It is only useful when --moe-shared-expert-overlap is set and may be changed.
         """
@@ -310,11 +244,13 @@ class SharedExpertMLP(MLP):
             if self.use_shared_expert_gate:
                 logits = torch.nn.functional.linear(input, self.gate_weight)
                 self.gate_score = torch.nn.functional.sigmoid(logits)
+            ######## FlagScale Begin ########
             if self.config.moe_shared_expert_sequence_local:
                 # Give the overlap scheduler its own autograd node without
                 # changing the sequence number on the routed expert input.
                 self.cached_fc1_input = input.view_as(input)
-            elif self.config.sequence_parallel:
+            ######## FlagScale End ########
+            elif self.config.sequence_parallel:  # FlagScale Modify
                 self.cached_fc1_input = gather_from_sequence_parallel_region(
                     input, tensor_parallel_output_grad=True, group=self.tp_group
                 )
@@ -323,54 +259,6 @@ class SharedExpertMLP(MLP):
                     input, group=self.tp_group
                 )
             set_tensor_grad_fn_sequence_sr(self.cached_fc1_input, torch.iinfo(torch.int).max)
-
-    def _linear(self, linear, x, column_parallel):
-        if not self.config.moe_shared_expert_sequence_local:
-            return apply_module(linear)(x)
-        output = _SequenceLocalLinear.apply(
-            x, linear.weight, self.tp_group, column_parallel, self.config.gated_linear_unit
-        )
-        return output, None
-
-    def _activate(self, intermediate_parallel, bias_parallel):
-        if self.config.use_te_activation_func:
-            if bias_parallel is not None:
-                intermediate_parallel = intermediate_parallel + bias_parallel
-            intermediate_parallel = self.activation_func(intermediate_parallel)
-        elif self.config.bias_activation_fusion:
-            if self.activation_func == F.gelu:
-                if self.config.gated_linear_unit:
-                    intermediate_parallel = bias_geglu_impl(intermediate_parallel, bias_parallel)
-                else:
-                    assert self.config.add_bias_linear is True
-                    intermediate_parallel = bias_gelu_impl(intermediate_parallel, bias_parallel)
-            elif self.activation_func == F.silu and self.config.gated_linear_unit:
-                intermediate_parallel = bias_swiglu_impl(
-                    intermediate_parallel,
-                    bias_parallel,
-                    self.config.activation_func_fp8_input_store,
-                    clamp_value=self.config.activation_func_clamp_value,
-                )
-            else:
-                raise ValueError("Only support fusion of gelu and swiglu")
-        else:
-            if bias_parallel is not None:
-                intermediate_parallel = intermediate_parallel + bias_parallel
-            if self.config.gated_linear_unit:
-
-                def glu(x):
-                    x_glu, x_linear = torch.chunk(x, 2, dim=-1)
-                    if (val := self.config.activation_func_clamp_value) is not None:
-                        x_glu = x_glu.clamp(min=None, max=val)
-                        x_linear = x_linear.clamp(min=-val, max=val)
-                    return self.config.activation_func(x_glu) * (
-                        x_linear + self.config.glu_linear_offset
-                    )
-
-                intermediate_parallel = glu(intermediate_parallel)
-            else:
-                intermediate_parallel = self.activation_func(intermediate_parallel)
-        return intermediate_parallel
 
     @overlap_state_check(
         SharedExpertState.PRE_FORWARD_COMM_DONE, SharedExpertState.FC1_FORWARD_DONE
@@ -382,11 +270,52 @@ class SharedExpertMLP(MLP):
         It is only useful when --moe-shared-expert-overlap is set and may be changed.
         """
         with cur_platform.stream(self.stream):  # FlagScale Modify
-            intermediate_parallel, bias_parallel = self._linear(
-                self.linear_fc1, self.cached_fc1_input, column_parallel=True
+            # [s, b, 4 * h/p]
+            intermediate_parallel, bias_parallel = apply_module(self.linear_fc1)(
+                self.cached_fc1_input
             )
             self.cached_fc1_input = None
-            intermediate_parallel = self._activate(intermediate_parallel, bias_parallel)
+
+            if self.config.use_te_activation_func:
+                if bias_parallel is not None:
+                    intermediate_parallel = intermediate_parallel + bias_parallel
+                intermediate_parallel = self.activation_func(intermediate_parallel)
+            elif self.config.bias_activation_fusion:
+                if self.activation_func == F.gelu:
+                    if self.config.gated_linear_unit:
+                        intermediate_parallel = bias_geglu_impl(
+                            intermediate_parallel, bias_parallel
+                        )
+                    else:
+                        assert self.config.add_bias_linear is True
+                        intermediate_parallel = bias_gelu_impl(intermediate_parallel, bias_parallel)
+                elif self.activation_func == F.silu and self.config.gated_linear_unit:
+                    intermediate_parallel = bias_swiglu_impl(
+                        intermediate_parallel,
+                        bias_parallel,
+                        self.config.activation_func_fp8_input_store,
+                        clamp_value=self.config.activation_func_clamp_value,
+                    )
+                else:
+                    raise ValueError("Only support fusion of gelu and swiglu")
+            else:
+                if bias_parallel is not None:
+                    intermediate_parallel = intermediate_parallel + bias_parallel
+                if self.config.gated_linear_unit:
+
+                    def glu(x):
+                        x_glu, x_linear = torch.chunk(x, 2, dim=-1)
+                        if (val := self.config.activation_func_clamp_value) is not None:
+                            x_glu = x_glu.clamp(min=None, max=val)
+                            x_linear = x_linear.clamp(min=-val, max=val)
+                        return self.config.activation_func(x_glu) * (
+                            x_linear + self.config.glu_linear_offset
+                        )
+
+                    intermediate_parallel = glu(intermediate_parallel)
+                else:
+                    intermediate_parallel = self.activation_func(intermediate_parallel)
+
             self.cached_fc2_input = intermediate_parallel
         # Tensor sequence number is used to control the backward order.
         # Decrease the sequence number of the expert output to make the comm launched first
@@ -408,9 +337,7 @@ class SharedExpertMLP(MLP):
             set_tensor_grad_fn_sequence_sr(overlapped_comm_output, torch.iinfo(torch.int).max)
         with cur_platform.stream(self.stream):  # FlagScale Modify
             # [s, b, h]
-            self.cached_fc2_output, _ = self._linear(
-                self.linear_fc2, self.cached_fc2_input, column_parallel=False
-            )
+            self.cached_fc2_output, _ = apply_module(self.linear_fc2)(self.cached_fc2_input)
             self.cached_fc2_input = None
 
     @overlap_state_check(
@@ -418,14 +345,16 @@ class SharedExpertMLP(MLP):
     )
     def post_forward_comm(self):
         """
-        Reduce-scatter the output unless the shared expert already owns the local tokens.
+        Reduce scatter for SP after forward.
         This function is used to overlap shared experts with the dispatcher.
         It is only useful when --moe-shared-expert-overlap is set and may be changed.
         """
         with cur_platform.stream(self.stream):  # FlagScale Modify
+            ######## FlagScale Begin ########
             if self.config.moe_shared_expert_sequence_local:
                 self.cached_output = self.cached_fc2_output
-            elif self.config.sequence_parallel:
+            ######## FlagScale End ########
+            elif self.config.sequence_parallel:  # FlagScale Modify
                 self.cached_output = reduce_scatter_to_sequence_parallel_region(
                     self.cached_fc2_output, group=self.tp_group
                 )
