@@ -158,6 +158,7 @@ def checkpointed_forward(
             if (start + layer_offset) in extract_layer_indices:
                 intermediate_hidden_states.append(hidden_states)
 
+    retained = getattr(self, "retained_attention_layers", ())
     if self.config.recompute_method == 'uniform':
         # Uniformly divide the total number of layers and checkpoint
         # the input activation of each divided chunk.
@@ -166,7 +167,9 @@ def checkpointed_forward(
             chunk_end = min(
                 layer_idx + self.config.recompute_num_layers, self.num_layers_per_pipeline_rank
             )
-            chunk_runner(layer_idx, chunk_end, True)
+            if retained and chunk_end - layer_idx != 1:
+                raise ValueError("Attention retention requires single-layer uniform checkpoints.")
+            chunk_runner(layer_idx, chunk_end, layer_idx not in retained)
             layer_idx += self.config.recompute_num_layers
     elif self.config.recompute_method == 'block':
         # Checkpoint the input activation of only a set number of individual
@@ -182,7 +185,7 @@ def checkpointed_forward(
                 layer_idx >= recompute_skip_num_layers
                 and layer_idx < self.config.recompute_num_layers + recompute_skip_num_layers
             )
-            chunk_runner(layer_idx, layer_idx + 1, use_checkpoint)
+            chunk_runner(layer_idx, layer_idx + 1, use_checkpoint and layer_idx not in retained)
     else:
         raise ValueError("Invalid activation recompute method.")
 

@@ -371,6 +371,40 @@ class TransformerBlock(GraphableMegatronModule, MegatronModule):
 
         self._build_layers()
         self.num_layers_per_pipeline_rank = len(self.layers)
+        self.retained_attention_layers = self._configure_attention_retention(pp_rank)
+
+    def _configure_attention_retention(self, pp_rank: int) -> frozenset[int]:
+        """Select full attention layers once, leaving interleaved linear attention untouched."""
+        counts = self.config.retained_attention_layers_per_stage
+        if counts is None:
+            return frozenset()
+
+        from megatron.core.transformer.attention import SelfAttention
+
+        pp_size = self.config.pipeline_model_parallel_size
+        chunks = pp_size * (self.config.virtual_pipeline_model_parallel_size or 1)
+        if len(counts) != chunks:
+            raise ValueError(f"Expected {chunks} retained attention counts, got {len(counts)}.")
+        chunk = (self.vp_stage or 0) * pp_size + pp_rank
+        indices = [
+            i
+            for i, layer in enumerate(self.layers)
+            if isinstance(layer.self_attention, SelfAttention)
+        ]
+        count = counts[chunk]
+        if count > len(indices):
+            raise ValueError(
+                f"Chunk {chunk} has {len(indices)} attention layers, cannot retain {count}."
+            )
+        # Use the native MLP checkpoint path. These layers must also be excluded
+        # from outer activation checkpointing to avoid recomputing them twice.
+        for index in indices[:count]:
+            layer = self.layers[index]
+            if layer.is_moe_layer:
+                layer.mlp.moe_layer_recompute = True
+            else:
+                layer.recompute_mlp = True
+        return frozenset(indices[:count])
 
     def _build_layers(self):
         # Transformer layers.
