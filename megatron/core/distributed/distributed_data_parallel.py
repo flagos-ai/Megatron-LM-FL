@@ -115,6 +115,11 @@ class DistributedDataParallel(_BaseDataParallel):
         pg_collection: Optional[ProcessGroupCollection] = None,
         full_param_layout: Optional[FullParamLayout] = None,
     ):
+        if ddp_config.overlap_param_gather and config.supervised_token_lm_head:
+            raise ValueError(
+                "supervised_token_lm_head is incompatible with overlap_param_gather: "
+                "the supervised-token projection bypasses the output layer's parameter-gather hook."
+            )
         super().__init__(config=config, module=module)
         if has_config_logger_enabled(config):
             log_config_to_disk(config, locals(), prefix=type(self).__name__)
