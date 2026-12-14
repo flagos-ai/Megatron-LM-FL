@@ -381,6 +381,7 @@ class HybridEPDispatch(torch.autograd.Function):
         num_permuted_tokens=None,
         pad_multiple=None,
         num_sms_preprocessing_api=108,
+        max_tokens_per_rank=None,
     ):
         '''
         Forward pass of fused dispatch of the HybridEP backend
@@ -402,13 +403,18 @@ class HybridEPDispatch(torch.autograd.Function):
                 num_blocks_permute = None
                 num_blocks_unpermute = None
 
+        num_tokens, hidden_dim = x.shape[-2:]
+        if max_tokens_per_rank is not None and num_tokens > max_tokens_per_rank:
+            raise ValueError(
+                f"HybridEP received {num_tokens} input rows, exceeding the configured "
+                f"maximum of {max_tokens_per_rank} per rank."
+            )
         if _hybrid_ep_buffer is None:
-            num_tokens, hidden_dim = x.shape[-2:]
             fp8_dispatch = False  # Currently, we do not support fp8 dispatch
             init_hybrid_ep_buffer(
                 group,
                 hidden_dim,
-                num_tokens,
+                max_tokens_per_rank if max_tokens_per_rank is not None else num_tokens,
                 num_local_experts,
                 num_sms_dispatch_api,
                 num_sms_combine_api,
@@ -463,21 +469,7 @@ class HybridEPDispatch(torch.autograd.Function):
             pad_multiple=ctx.pad_multiple,
             **({"fuse_unpermute_combine": ctx.fused} if ctx.fused else {}),
         )
-        return (
-            combined_hidden,
-            None,
-            combined_probs,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+        return (combined_hidden, None, combined_probs) + (None,) * (len(ctx.needs_input_grad) - 3)
 
 
 @internal_api
@@ -537,6 +529,7 @@ if HAVE_HYBRIDEP:
         num_permuted_tokens=None,
         pad_multiple=None,
         num_sms_preprocessing_api=108,
+        max_tokens_per_rank=None,
     ):
         '''
         Perform fused dispatch for "permute + dispatch a2a + permute" using the
@@ -570,6 +563,9 @@ if HAVE_HYBRIDEP:
                 is performed.
             num_sms_preprocessing_api (int):
                 Number of SMs used by the preprocessing (metadata scan) kernel.
+            max_tokens_per_rank (Optional[int]):
+                Upper bound on input rows for all packed batches sharing the buffer.
+                Defaults to the size of the first dispatch.
         '''
         return HybridEPDispatch.apply(
             x,
@@ -585,6 +581,7 @@ if HAVE_HYBRIDEP:
             num_permuted_tokens,
             pad_multiple,
             num_sms_preprocessing_api,
+            max_tokens_per_rank,
         )
 
     @internal_api

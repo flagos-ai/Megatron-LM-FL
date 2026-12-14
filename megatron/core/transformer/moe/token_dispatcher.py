@@ -1166,6 +1166,7 @@ class _HybridEPManager(_DispatchManager):
                 pad_multiple=self.pad_multiple,
                 fused=self.config.moe_permute_fusion_into_hybridep,
                 num_sms_preprocessing_api=self.config.moe_hybridep_num_sms_preprocessing,
+                max_tokens_per_rank=self.config.moe_hybridep_max_tokens_per_rank,
             )
         )
         if self.moe_expert_rank_capacity_factor is not None:
@@ -1676,7 +1677,8 @@ class MoEFlexTokenDispatcher(MoETokenDispatcher):
         if self.shared_experts is not None:
             self.shared_experts.linear_fc2_forward(hidden_states)
             self.shared_experts.post_forward_comm()
-            hidden_states += self.shared_experts.get_output()
+            # Combine may return a view of the padded buffer owned by autograd.
+            hidden_states = hidden_states + self.shared_experts.get_output()
         return hidden_states.view(self.hidden_shape)
 
     def check_over_budget(self):
