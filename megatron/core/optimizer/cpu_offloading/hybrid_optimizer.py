@@ -404,6 +404,14 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
         """
         for param, fp32_param in self.param_to_fp32_param.items():
             fp32_param.data.copy_(param)
+        ######## FlagScale Begin ########
+        # FP32 params offloaded to CPU have no entry in param_to_fp32_param, so the
+        # loop above misses them; their CPU copy would otherwise keep the values
+        # from optimizer construction and overwrite the loaded weights on step().
+        for param, cpu_copy in self.gpu_params_map_cpu_copy.items():
+            if param not in self.param_to_fp32_param:
+                cpu_copy.data.copy_(param)
+        ######## FlagScale End ########
 
     def _register_load_state_dict_hooks(self):
         def pre_load_state_dict_hook(self, state_dict):
