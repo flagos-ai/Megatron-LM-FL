@@ -176,7 +176,7 @@ jobs:
           ref: main
           path: te-fl
           fetch-depth: 1
-          submodules: recursive
+          submodules: ${{ inputs.platform == 'cuda' && 'false' || 'recursive' }}
 
       - name: Checkout TransformerEngine-FL (attempt 2)
         id: checkout_te_fl_2
@@ -188,7 +188,7 @@ jobs:
           ref: main
           path: te-fl
           fetch-depth: 1
-          submodules: recursive
+          submodules: ${{ inputs.platform == 'cuda' && 'false' || 'recursive' }}
 
       - name: Checkout TransformerEngine-FL (attempt 3)
         id: checkout_te_fl_3
@@ -199,7 +199,7 @@ jobs:
           ref: main
           path: te-fl
           fetch-depth: 1
-          submodules: recursive
+          submodules: ${{ inputs.platform == 'cuda' && 'false' || 'recursive' }}
 
       - name: Resolve TE-FL cache key
         id: cache_key
@@ -226,6 +226,24 @@ jobs:
         with:
           path: te-fl-wheel
           key: ${{ steps.cache_key.outputs.key }}
+
+      # A cache hit only needs the TE commit. On a miss, retry interrupted
+      # submodule transfers without re-checking out TE or changing its SHA.
+      - name: Fetch CUDA build submodules
+        if: inputs.platform == 'cuda' && steps.cache.outputs.cache-hit != 'true'
+        working-directory: te-fl
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 submodule update --init --recursive --depth 1 --jobs 1; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 10))"
+            fi
+          done
+          echo "::error::Failed to fetch pinned TE-FL CUDA submodules after 3 attempts"
+          exit 1
 
       - name: Setup build environment
         if: steps.cache.outputs.cache-hit != 'true'

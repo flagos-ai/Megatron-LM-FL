@@ -10,9 +10,31 @@ source "$SCRIPT_DIR/set_env_common.sh"
 # on the container's inherited environment.
 ci_export_env TE_FL_PREFER vendor
 
+# Expose the image's torch-matched Triton metadata to pip without changing
+# the runtime's preferred backend or downloading a second Triton package.
+if [[ -d /opt/triton && ":${PYTHONPATH:-}:" != *:/opt/triton:* ]]; then
+  ci_export_env PYTHONPATH "${PYTHONPATH:+${PYTHONPATH}:}/opt/triton"
+fi
+
+# The TE-FL image provides the CUDA toolchain but not Megatron's training
+# dependencies. Use the cp312 wheel built for torch 2.13 / cu130.
+install_cuda_dependencies() {
+  local flash_attn_url="https://resource.flagos.net/repository/flagos-pypi-nvidia/packages/flash-attn/2.8.3.post1+fl.cu130.torch213/flash_attn-2.8.3.post1+fl.cu130.torch213-cp312-cp312-linux_x86_64.whl#sha256=bd23bbf12e66f06413387430588d33e5be404903a5b8deb151cb36104987825d"
+  # The functional path prepends /usr/local/bin (uv compatibility shim) to
+  # PATH, which can resolve a different python3 than the activated /flagos
+  # interpreter. Pin CI_PYTHON_BIN and allow pip past the PEP 668
+  # externally-managed marker, the same way the upstream CI handles
+  # uv-managed interpreters.
+  PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install --no-cache-dir \
+    "protobuf>=6.33.1" omegaconf tiktoken sentencepiece accelerate wrapt fastapi \
+    "$flash_attn_url"
+}
+
 validate_cuda_capacity() {
   local device_count
-  device_count=$(python3 -c \
+  # The functional path prepends /usr/local/bin (uv shim) to PATH; pin the
+  # activated interpreter so torch resolves from the /flagos venv.
+  device_count=$("${CI_PYTHON_BIN:-python3}" -c \
     "import torch; print(torch.cuda.device_count() if torch.cuda.is_available() else 0)")
   ci_validate_device_capacity "$device_count"
 }
@@ -20,14 +42,50 @@ validate_cuda_capacity() {
 install_nvrx() {
   local attempt
   local download_root
+  # NVRx searches CUDA_PATH for cupti.h and the unversioned linker name.
+  # The CUDA 13 wheels provide only libcupti.so.13. Keep the linker alias
+  # private to this build and leave the image's CUDA installation intact.
+  # Pin the interpreter: the functional path prepends /usr/local/bin (uv
+  # compatibility shim) to PATH, so a bare python3 may resolve elsewhere.
+  local nvrx_python="${CI_PYTHON_BIN:-python3}"
+  local cu13
+  cu13="$("$nvrx_python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia/cu13"
+  echo "nvrx cu13 detection: $nvrx_python -> $cu13"
+  if [[ -f "$cu13/include/cupti.h" && -f "$cu13/lib/libcupti.so.13" ]]; then
+    local -x CUDA_PATH
+    CUDA_PATH=$(mktemp -d /tmp/megatron-cupti.XXXXXX)
+    ln -s "$cu13"/include/* "$CUDA_PATH/"
+    ln -s "$cu13/lib/libcupti.so.13" "$CUDA_PATH/libcupti.so"
+    # The cupti headers pull in crt/host_defines.h through device_types.h,
+    # but the cu13 package ships no crt tree. Complete the private CUDA_PATH
+    # from the runtime-header source the image provides (the TE-FL dev stage
+    # installs the matching CUDA toolkit; some stacks expose the pip
+    # cuda_runtime package instead), still without touching the image.
+    local crt_src
+    for crt_src in /usr/local/cuda*/include "$cu13/../cuda_runtime/include"; do
+      if [[ -f "$crt_src/crt/host_defines.h" ]]; then
+        ln -s "$crt_src/crt" "$CUDA_PATH/crt"
+        echo "nvrx CUDA_PATH crt source: $crt_src"
+        break
+      fi
+    done
+  else
+    echo "nvrx cu13 guard skipped: no cupti.h/libcupti.so.13 under $cu13"
+  fi
+
   # Prefer a mounted host cache; github access is flaky from the CI network.
   if [ -d /opt/nvrx-cache/nvidia-resiliency-ext/.git ]; then
     # poetry-dynamic-versioning writes pyproject.toml during metadata
     # generation, so the read-only cache must be copied before installing.
+    # --no-deps: nvrx's logsage pin (numpy<=2.0.2) downgrades the image's
+    # numpy 2.5.5 and breaks torch's binary compatibility chain
+    # (ModuleNotFoundError: No module named 'torch' observed 2026-12-16);
+    # the runtime image already provides nvrx's real dependencies (torch,
+    # mcp via functional setup), so skip logsage/langchain extras entirely.
     local cached=/tmp/nvrx-from-cache
     rm -rf "$cached"
     cp -a /opt/nvrx-cache/nvidia-resiliency-ext "$cached"
-    python3 -m pip install -e "$cached" --no-cache-dir
+    PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$cached" --no-cache-dir --no-deps
     return $?
   fi
 
@@ -48,7 +106,7 @@ install_nvrx() {
         --branch v0.6.0-main \
         https://github.com/NVIDIA/nvidia-resiliency-ext.git \
         "$download_root/source"; then
-      python3 -m pip install -e "$download_root/source" --no-cache-dir || return $?
+      PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$download_root/source" --no-cache-dir || return $?
       return 0
     fi
 
@@ -73,6 +131,7 @@ setup_unit_environment() {
 
   local test_dependencies=(
     mock
+    pytest==8.3.5
     pytest-mock
     coverage
     pytest-asyncio
@@ -83,10 +142,10 @@ setup_unit_environment() {
     nltk
     msgpack
   )
-  python3 -m pip install torch boto3 "${test_dependencies[@]}" --no-cache-dir
+  python3 -m pip install boto3 "${test_dependencies[@]}" --no-cache-dir
 
   install_nvrx
-  python3 -m pip install protobuf==6.33.1
+  install_cuda_dependencies
   python3 -m pip install \
     git+https://github.com/NVIDIA-NeMo/Emerging-Optimizers.git@v0.2.0 \
     --no-cache-dir
@@ -112,6 +171,9 @@ case "$CI_TEST_SUITE" in
     ;;
   functional)
     ci_setup_functional_environment
+    # Keep uv run --no-sync on the image's /flagos interpreter.
+    ci_install_uv_compatibility_shim true
+    install_cuda_dependencies
     install_nvrx
     validate_cuda_capacity
     ;;
