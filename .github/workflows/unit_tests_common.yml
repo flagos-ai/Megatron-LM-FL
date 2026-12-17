@@ -185,7 +185,7 @@ jobs:
           # The TE wheel's Python override would allow incompatible MSC
           # dependencies such as bracex 3.3 on Python 3.10.
           case "$CI_PLATFORM" in
-            hygon) ci_install_runtime_packages --respect-requires-python ;;
+            hygon|kunlunxin) ci_install_runtime_packages --respect-requires-python ;;
             *) ci_install_runtime_packages ;;
           esac
           "${CI_PYTHON_BIN:-python3}" -c "import multistorageclient; print('MSC:', multistorageclient.__file__)"

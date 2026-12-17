@@ -703,6 +703,8 @@ probe_python() {
             for platform, step, expect_override in (
                 ("hygon", shared, False),
                 ("hygon", runtime, True),
+                ("kunlunxin", shared, False),
+                ("kunlunxin", runtime, True),
                 ("musa", shared, True),
             ):
                 with self.subTest(platform=platform, step=step["name"]):
