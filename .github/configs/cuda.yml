@@ -11,7 +11,7 @@ ci_image: harbor.baai.ac.cn/flagos-dev/transformer-engine-fl:v2.17.0-cuda-ci-202
 
 # Runner labels for A100 node
 runner_labels:
-  - flagcicd-a100
+  - nv-8g-cicd-megatron
 
 # Container volumes (hardware-specific paths)
 # container_volumes:
