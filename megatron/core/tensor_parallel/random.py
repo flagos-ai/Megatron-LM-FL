@@ -113,13 +113,13 @@ def _get_cuda_rng_state(
 
     # if not using cuda graphs, just use the builtin pytorch function
     if not graph_safe:
-        return cur_platform.get_rng_state(device=device)  # FlagScale Modify
+        return cur_platform.get_rng_state(device=cur_platform.device())  # FlagScale Modify
 
     _lazy_init()
     if isinstance(device, str):
         device = torch.device(device)
     elif isinstance(device, int):
-        device = torch.device("cuda", device)
+        device = cur_platform.device()
     idx = device.index
     if idx is None:
         idx = cur_platform.current_device()  # FlagScale Modify
