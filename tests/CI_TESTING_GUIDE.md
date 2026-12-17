@@ -243,6 +243,14 @@ other unit tests. Their relocation therefore needs validation in the CI runtime
 as well as path/routing checks. Test code is outside the coverage source roots
 and no longer needs an omit entry under `megatron/plugin/`.
 
+Within `framework/`, tests of shared plugin code and the registry-driven platform
+contract stay at the top level; tests of one vendor's code live in
+`framework/vendors/`. Vendor tests use mocked backends and run on every
+platform, so they must restore only the global state they change, for example
+removing only the module they insert into `sys.modules`. A vendor test that needs
+the real vendor runtime also belongs in `vendors/` and skips itself when that
+runtime is unavailable instead of adding ignores to other platforms.
+
 The catalog remains authoritative. A platform that cannot execute a group lists
 the group's whole `test_targets` in `ignored_tests` with a reason comment; it
 cannot narrow a path. A root glob such as `tests/unit_tests/test_*.py` also does

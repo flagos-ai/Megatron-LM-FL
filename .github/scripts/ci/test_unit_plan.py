@@ -130,7 +130,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_plugin_framework_and_dsa_tests_have_disjoint_owners(self):
         framework = ROOT / "tests/unit_tests/plugin/framework"
-        files = sorted(framework.glob("test_*.py"))
+        files = sorted(framework.rglob("test_*.py"))
         self.assertTrue(files)
         for path in files:
             with self.subTest(path=path.name):
