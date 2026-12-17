@@ -694,7 +694,7 @@ class TransformerConfig(ModelParallelConfig):
     recompute_modules: Optional[List[str]] = None
     """The submodules to recompute.
     choices: "core_attn", "moe_act", "layernorm", "mla_up_proj", "mlp", "moe",
-    "shared_experts", "mhc".
+    "shared_experts", "gdn", "mhc".
     default: ["core_attn"].
     "core_attn": recompute the core attention part of the transformer layer.
     "moe_act": recompute the MoE MLP activation function.
@@ -703,9 +703,10 @@ class TransformerConfig(ModelParallelConfig):
     "mlp": recompute the dense MLP submodule.
     "moe": recompute the MoE layer.
     "shared_experts": recompute the shared experts in the MoE layer.
+    "gdn": recompute the full GatedDeltaNet module, including the output projection.
     "mhc": recompute the hyper connection part of the transformer layer.
     "moe_act", "layernorm", and "mla_up_proj" use output-discarding checkpointing,
-    "core_attn", "mlp", "moe", and "shared_experts" use normal checkpointing.
+    "core_attn", "mlp", "moe", "shared_experts", and "gdn" use normal checkpointing.
     """
 
     ####################
@@ -1946,6 +1947,7 @@ class TransformerConfig(ModelParallelConfig):
                     "mlp",
                     "moe",
                     "shared_experts",
+                    "gdn",
                     "mhc",
                 }
                 invalid_modules = set(self.recompute_modules) - allowed_modules
@@ -1953,6 +1955,17 @@ class TransformerConfig(ModelParallelConfig):
                     f"Invalid choices for recompute_modules: {invalid_modules}. "
                     f"Allowed modules are: {allowed_modules}"
                 )
+
+            ######## FlagScale Begin ########
+            if (
+                "gdn" in self.recompute_modules
+                and not self.is_hybrid_model
+                and self.experimental_attention_variant != "gated_delta_net"
+            ):
+                raise ValueError(
+                    "gdn in recompute_modules requires gated_delta_net attention or a hybrid model."
+                )
+            ######## FlagScale End ########
 
             if "moe_act" in self.recompute_modules and not self.moe_grouped_gemm:
                 raise ValueError(

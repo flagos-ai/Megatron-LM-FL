@@ -8,6 +8,7 @@
 import logging
 import os
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import List, Optional, Tuple, Union
 
 import torch
@@ -15,6 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from megatron.core import tensor_parallel
 from megatron.core.dist_checkpointing import ShardedTensor
 from megatron.core.dist_checkpointing.mapping import ReplicaId, ShardedTensorFactory
 from megatron.core.fp8_utils import get_fp8_align_size
@@ -126,6 +128,11 @@ class GatedDeltaNet(MegatronModule):
 
         # Attributes from config
         self.config = config
+        ######## FlagScale Begin ########
+        self.recompute_gdn = (
+            config.recompute_granularity == "selective" and "gdn" in config.recompute_modules
+        )
+        ######## FlagScale End ########
         self.hidden_size = config.hidden_size
         self.act_fn = config.activation_func
         self.activation = self.act_fn.__name__
@@ -296,9 +303,6 @@ class GatedDeltaNet(MegatronModule):
 
         inference_context = deprecate_inference_params(inference_context, inference_params)
 
-        seq_len, batch, _ = hidden_states.shape
-        seq_len = seq_len * self.sp_size * self.cp_size
-
         if inference_context is not None:
             assert (
                 inference_context.is_static_batching()
@@ -306,6 +310,35 @@ class GatedDeltaNet(MegatronModule):
             assert not self.config.sequence_parallel
             # TODO: support inference
             raise NotImplementedError("GDN does not support inference for now.")
+
+        ######## FlagScale Begin ########
+        # Port the full GDN checkpoint from NVIDIA/Megatron-LM#7054. Keep packed
+        # sequence metadata outside the tensor arguments saved for backward.
+        if self.recompute_gdn and self.training:
+            run_gdn = partial(self._forward_impl, packed_seq_params=packed_seq_params)
+            if self.config.fp8 or self.config.fp4:
+                from megatron.core.extensions.transformer_engine import te_checkpoint
+
+                return te_checkpoint(
+                    run_gdn,
+                    self.config.distribute_saved_activations,
+                    get_cuda_rng_tracker,
+                    self.pg_collection.tp,
+                    hidden_states,
+                )
+            return tensor_parallel.checkpoint(
+                run_gdn, self.config.distribute_saved_activations, hidden_states
+            )
+
+        return self._forward_impl(hidden_states, packed_seq_params)
+
+    def _forward_impl(
+        self, hidden_states: Tensor, packed_seq_params: Optional[PackedSeqParams]
+    ) -> Tuple[Tensor, Optional[Tensor]]:
+        """Run GDN from the input projection through the output projection."""
+        ######## FlagScale End ########
+        seq_len, batch, _ = hidden_states.shape
+        seq_len = seq_len * self.sp_size * self.cp_size
 
         if packed_seq_params is not None and packed_seq_params.qkv_format == 'thd':
             assert batch == 1, "Packed sequence expects batch dimension to be 1"
