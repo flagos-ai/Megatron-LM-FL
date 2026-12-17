@@ -154,6 +154,14 @@ class TestGatedDeltaNet:
             output.dtype == hidden_states.dtype
         ), f"Output dtype {output.dtype=} mismatch with {hidden_states.dtype=}"
 
+    @pytest.fixture
+    def fresh_gdn_compile_cache(self):
+        """Keep replay layouts from exhausting Dynamo's recompile limit in other tests."""
+        torch.compiler.reset()
+        yield
+        torch.compiler.reset()
+
+    @pytest.mark.usefixtures("fresh_gdn_compile_cache")
     def test_selective_gdn_recompute(self):
         """Check packed GDN replay, including the output projection, and all gradients."""
         config = replace(
