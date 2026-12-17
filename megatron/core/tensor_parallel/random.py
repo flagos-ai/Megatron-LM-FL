@@ -111,16 +111,24 @@ def _get_cuda_rng_state(
 
     This function is adapted from torch.cuda.random.get_rng_state()"""
 
+    ######## FlagScale Begin ########
+    if device is None or (isinstance(device, int) and device < 0):
+        device = cur_platform.device()
+    elif isinstance(device, int):
+        device = cur_platform.device(device)
+    elif isinstance(device, str):
+        device = torch.device(device)
+
+    if isinstance(device, torch.device) and device.type != cur_platform.device_name():
+        device = cur_platform.device(device.index)
+    ######## FlagScale End ########
+
     # if not using cuda graphs, just use the builtin pytorch function
     if not graph_safe:
         return cur_platform.get_rng_state(device=device)  # FlagScale Modify
 
     _lazy_init()
-    if isinstance(device, str):
-        device = torch.device(device)
-    elif isinstance(device, int):
-        device = torch.device("cuda", device)
-    idx = device.index
+    idx = device.index if isinstance(device, torch.device) else None
     if idx is None:
         idx = cur_platform.current_device()  # FlagScale Modify
 
