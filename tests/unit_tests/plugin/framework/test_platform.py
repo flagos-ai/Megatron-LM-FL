@@ -830,9 +830,10 @@ class TestNPUPatchesManager(unittest.TestCase):
 
         self.target = types.ModuleType("_megatron_test_npu_patch_target")
         self.target.function = lambda value: value
-        modules = patch.dict(sys.modules, {self.target.__name__: self.target})
-        modules.start()
-        self.addCleanup(modules.stop)
+        # Scope cleanup to the fake module: patch.dict would restore the whole
+        # sys.modules snapshot and drop modules lazily imported by apply_patches().
+        sys.modules[self.target.__name__] = self.target
+        self.addCleanup(sys.modules.pop, self.target.__name__, None)
         self.target_name = f"{self.target.__name__}.function"
 
     def test_repeated_replacement_registration_is_noop(self):
