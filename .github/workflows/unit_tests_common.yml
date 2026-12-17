@@ -175,13 +175,19 @@ jobs:
 
       - name: Install shared unit test dependencies
         env:
-          # Match uv.lock and retain Python 3.10 support in vendor images.
+          CI_PLATFORM: ${{ inputs.platform }}
+          # Match the MSC version in uv.lock.
           CI_RUNTIME_PIP_PACKAGES_JSON: '["multi-storage-client==0.51.0"]'
           CI_RUNTIME_PIP_INSTALL_ARGS_JSON: ${{ inputs.te_fl_install_pip_args }}
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/.github/scripts/set_env_common.sh"
-          ci_install_runtime_packages
+          # The TE wheel's Python override would allow incompatible MSC
+          # dependencies such as bracex 3.3 on Python 3.10.
+          case "$CI_PLATFORM" in
+            hygon) ci_install_runtime_packages --respect-requires-python ;;
+            *) ci_install_runtime_packages ;;
+          esac
           "${CI_PYTHON_BIN:-python3}" -c "import multistorageclient; print('MSC:', multistorageclient.__file__)"
 
       - name: Download prepared TE-FL wheel

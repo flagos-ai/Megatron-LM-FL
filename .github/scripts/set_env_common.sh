@@ -193,7 +193,12 @@ PY
       __CI_RUNTIME_PIP__)
         case "$kind" in
           package) packages+=("$value") ;;
-          arg) install_args+=("$value") ;;
+          arg)
+            if [[ "${1:-}" == --respect-requires-python && "$value" == --ignore-requires-python ]]; then
+              continue
+            fi
+            install_args+=("$value")
+            ;;
           *) echo "::error::Invalid runtime pip package record: $kind" >&2; return 1 ;;
         esac
         ;;
