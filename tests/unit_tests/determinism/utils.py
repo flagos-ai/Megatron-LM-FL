@@ -13,17 +13,13 @@ import random
 import numpy as np
 import torch
 
-try:
-    # Public-by-import helper used by PyTorch's own test_cuda.py to convert
-    # milliseconds to device-cycle counts for torch.cuda._sleep.
-    from torch.testing._internal.common_utils import get_cycles_per_ms
-except ImportError:  # pragma: no cover — fallback only if PyTorch internals move
 
-    def get_cycles_per_ms() -> float:
-        # Rough lower bound: H100 boosts to ~1.8 GHz → ~1.8M cycles/ms. Picking
-        # 1M is conservative — the jitter will be a bit shorter than requested,
-        # not longer, which keeps test runtime bounded.
-        return 1_000_000.0
+def get_cycles_per_ms() -> float:
+    # Rough lower bound: H100 boosts to ~1.8 GHz → ~1.8M cycles/ms. Picking
+    # 1M is conservative — the jitter will be a bit shorter than requested,
+    # not longer, which keeps test runtime bounded. Avoid importing PyTorch's
+    # internal test helpers, which freeze global backend flags on import.
+    return 1_000_000.0
 
 
 def capture_rng_state() -> dict:
