@@ -466,7 +466,9 @@ te_fl:
     environment:
       TE_FL_SKIP_CUDA: "1"
       TE_FL_PREFER: vendor
-    install_pip_args: [--ignore-requires-python]
+    # TE-FL supports Python 3.10. Keep pip's version checks for MSC dependencies
+    # such as bracex, whose newer releases require Python 3.11.5 or later.
+    install_pip_args: []
 
 # Exact files or directory prefixes owned by this platform. Shared paths run all platforms.
 paths_watch:

@@ -5,14 +5,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/set_env_common.sh"
 
-# Override the common install helper: pyproject.toml declares
-# requires-python>=3.12, but the KunLunXin torch environment ships
-# Python 3.10. --ignore-requires-python bypasses that version gate;
-# the code runs correctly with the XPU stack on 3.10.
+# The vendor stack uses Python 3.10. Run from the checkout and build only
+# the dataset extension for that interpreter. The editable package needs 3.12.
 ci_install_project() {
-  cd "$CI_PROJECT_ROOT"
-  "$CI_PYTHON_BIN" -m pip install -e . --no-deps --no-build-isolation \
-      --no-cache-dir --ignore-requires-python
+  local suffix
+  suffix=$("$CI_PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+  make -C "$CI_PROJECT_ROOT/megatron/core/datasets" LIBEXT="$suffix"
+  ci_export_env PYTHONPATH "$CI_PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 }
 
 activate_kunlunxin_python_environment() {
