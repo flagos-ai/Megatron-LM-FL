@@ -13,6 +13,22 @@ Megatron-LM and Megatron Core
 
 <div align="left">
 
+## 国产芯片支持
+
+Megatron-LM-FL 通过 `megatron/plugin/platform/` 插件层支持以下国产 AI 芯片：
+
+| 厂商 | 芯片系列 | Backend 名称 | 状态 |
+|------|---------|-------------|------|
+| 华为 | 昇腾 NPU | `npu` | ✅ 已支持 |
+| 摩尔线程 | MUSA GPU | `musa` | ✅ 已支持 |
+| 昆仑芯（百度） | 昆仑 XPU | `kunlunxin` | ✅ 已支持 |
+| 燧原科技 | Enflame GCU | `enflame` | ✅ 已支持 |
+| 璧仞科技 | Biren SUPA | `supa` | ✅ 已支持 |
+| 平头哥（阿里） | 玄铁 TXDA | `txda` | ✅ 已支持 |
+| 沐曦集成电路 | MetaX GPU | `metax` | ⚠️ 在建 |
+
+详见 [CHIPS.md](CHIPS.md) 获取跨仓库支持对比表。
+
 ## About
 
 This repository contains two components: **Megatron-LM** and **Megatron Core**.
