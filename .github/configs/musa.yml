@@ -490,7 +490,7 @@ te_fl:
     environment:
       TE_FL_SKIP_CUDA: "1"
       TE_FL_PREFER: flagos
-    install_pip_args: [--ignore-requires-python]
+    install_pip_args: []
     pip_packages: [flag-gems, sqlalchemy]
 
 # Exact files or directory prefixes owned by this platform. Shared paths run all platforms.

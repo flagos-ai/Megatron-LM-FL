@@ -5,6 +5,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/set_env_common.sh"
 
+# The vendor stack uses Python 3.10. Run from the checkout and build only
+# the dataset extension for that interpreter. The editable package needs 3.12.
+ci_install_project() {
+  local suffix
+  suffix=$("$CI_PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+  make -C "$CI_PROJECT_ROOT/megatron/core/datasets" LIBEXT="$suffix"
+  ci_export_env PYTHONPATH "$CI_PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+}
+
 configure_musa_runtime() {
   ci_export_env DISTRIBUTED_BACKEND mccl
   ci_export_env TORCHDYNAMO_DISABLE 1
@@ -45,7 +54,7 @@ prepare_musa_te_runtime() {
   # not replaced by pip dependency resolution.
   if ! python3 -c "import torchada" >/dev/null 2>&1; then
     python3 -m pip install torchada \
-      --ignore-requires-python --no-deps --no-cache-dir
+      --no-deps --no-cache-dir
   fi
   python3 -c \
     "import torchada; print(f'torchada import passed: {torchada.__file__}')"
@@ -56,7 +65,7 @@ prepare_musa_te_runtime() {
   python3 -m pip uninstall -y flash-attn flash-attn-3 flash-attn-4 \
     >/dev/null 2>&1 || true
 
-  # Megatron and TE-FL are installed with --no-deps to preserve the
+  # Megatron runs from source and TE-FL uses --no-deps to preserve the
   # image-provided Torch/MUSA pair. Let onnxscript resolve its own ONNX-only
   # dependencies, including onnx_ir, before TE imports its ONNX extensions.
   if ! python3 -c "import onnxscript" >/dev/null 2>&1; then
@@ -97,8 +106,7 @@ install_musa_compatibility_layer() {
   # legacy CUDA APIs and device strings used by Megatron tests to MUSA.
   python3 -c "import torchada; print(f'image-provided torchada import passed: {torchada.__file__}')"
 
-  # Create this only after installing the project so pip cannot import Megatron
-  # through the compatibility layer while it is still building editable metadata.
+  # Enable the compatibility layer only after preparing the checkout.
   local site_dir=/tmp/musa-ci-site
   mkdir -p "$site_dir"
 
@@ -166,7 +174,7 @@ setup_unit_environment() {
   prepare_musa_te_runtime
 
   echo "Skipping NVIDIA CUPTI and Emerging-Optimizers dependencies on MUSA."
-  ci_install_project --ignore-requires-python
+  ci_install_project
   install_flash_attn_collection_stub
   install_musa_compatibility_layer
   validate_musa_capacity
@@ -176,7 +184,7 @@ setup_build_environment() {
   ci_activate_python_environment
   configure_musa_runtime
   prepare_musa_te_runtime
-  ci_install_project --ignore-requires-python
+  ci_install_project
   install_musa_compatibility_layer
   validate_musa_capacity
 }
@@ -193,8 +201,8 @@ case "$CI_TEST_SUITE" in
   functional)
     configure_musa_runtime
 
-    # Functional test toolchain and Python 3.10-compatible project install.
-    ci_setup_functional_environment --ignore-requires-python
+    # Prepare the functional toolchain and the Python 3.10 dataset extension.
+    ci_setup_functional_environment
     prepare_musa_te_runtime
     ci_install_local_tokenizer_dependencies
     install_musa_tensorboard
