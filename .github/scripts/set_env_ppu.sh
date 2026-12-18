@@ -34,7 +34,8 @@ setup_unit_environment() {
   configure_ppu_runtime
   validate_ppu_capacity
 
-  # Asset-dependent tests validate their fixtures; unrelated groups need no tokenizers.
+  PYTHONPATH="$CI_PROJECT_ROOT:${PYTHONPATH:-}" \
+    "$CI_PYTHON_BIN" "$SCRIPT_DIR/prepare_unit_tokenizers.py" ppu
   # Install only the checked-out Megatron source. Never resolve the vendor stack here.
   ci_install_project
 }
@@ -56,20 +57,31 @@ setup_build_environment() {
 
 prepare_ppu_gpt2_cache() {
   # The GPT2BPETokenizer wrapper loads "gpt2" even with local vocab/merges.
-  # Point it at a complete Hub cache supplied by the runner's tokenizer mount.
+  # Prefer the runner cache. Otherwise use the official GPT-2 files offline.
   local cache_root=/home/gitlab-runner/tokenizers/hf-cache
-  if [ ! -d "$cache_root/models--gpt2" ]; then
-    echo "::error::PPU GPT-2 Hub cache is missing: $cache_root/models--gpt2" >&2
-    return 1
-  fi
   ci_export_env HF_HUB_CACHE "$cache_root"
   ci_export_env HF_HUB_OFFLINE 1
   ci_export_env TRANSFORMERS_OFFLINE 1
 
   "$CI_PYTHON_BIN" - <<'PY'
+import shutil
+from pathlib import Path
+
 from transformers import AutoTokenizer
 
-tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=True)
+try:
+    tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=True)
+except OSError:
+    # Transformers resolves a relative model name from the job working directory.
+    local = Path("gpt2")
+    local.mkdir()
+    fixtures = Path("/opt/data/tokenizers/megatron")
+    shutil.copyfile(fixtures / "gpt2-vocab.json", local / "vocab.json")
+    shutil.copyfile(fixtures / "gpt2-merges.txt", local / "merges.txt")
+    (local / "config.json").write_text('{"model_type":"gpt2"}')
+    tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=True)
+if tokenizer.vocab_size != 50257:
+    raise ValueError(f"Unexpected GPT-2 vocab size: {tokenizer.vocab_size}")
 print(f"PPU GPT-2 offline cache passed; vocab={tokenizer.vocab_size}")
 PY
 }

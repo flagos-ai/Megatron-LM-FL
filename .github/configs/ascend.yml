@@ -141,8 +141,8 @@ test_matrix:
       # These tests verify CUDA platform behavior when torch.cuda reports a
       # compatibility facade that doesn't match the native device type. On
       # Ascend NPU the mock setup conflicts with the real torch.npu runtime.
-      - tests/unit_tests/plugin/framework/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_rejects_compatibility_facade_with_native_device_type
-      - tests/unit_tests/plugin/framework/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_accepts_matching_native_device_type
+      - tests/unit_tests/plugin/framework/vendors/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_rejects_compatibility_facade_with_native_device_type
+      - tests/unit_tests/plugin/framework/vendors/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_accepts_matching_native_device_type
 
       ## 8. core — single-rank checkpoint fixture incompatible with multi-GPU
       # test_save_checkpoint[torch] uses initialize_model_parallel(1,1)

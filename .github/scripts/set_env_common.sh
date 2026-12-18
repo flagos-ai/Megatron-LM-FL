@@ -215,7 +215,8 @@ PY
   # Do not uninstall image triton.
 
   echo "Installing configured runtime pip packages: ${packages[*]}"
-  "$python_bin" -m pip install --no-cache-dir "${install_args[@]}" "${packages[@]}"
+  # Expand install_args this way so an empty list survives `set -u` on bash < 4.4.
+  "$python_bin" -m pip install --no-cache-dir ${install_args[@]+"${install_args[@]}"} "${packages[@]}"
 }
 
 ci_install_uv_compatibility_shim() {
