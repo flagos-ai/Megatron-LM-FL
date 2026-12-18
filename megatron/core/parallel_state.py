@@ -34,6 +34,7 @@ except ImportError:
 
 # Intra-layer model parallel group that the current rank belongs to.
 _TENSOR_MODEL_PARALLEL_GROUP = None
+_GQA_KV_GROUPS = {}  # FlagScale Modify
 # Inter-layer model parallel group that the current rank belongs to.
 _PIPELINE_MODEL_PARALLEL_GROUP = None
 # Model parallel group (both intra- and pipeline) that the current rank belongs to.
@@ -275,6 +276,37 @@ def create_group(
     return group
 
 
+######## FlagScale Begin ########
+def get_gqa_kv_group(
+    tp_group: torch.distributed.ProcessGroup, num_query_groups: int
+) -> torch.distributed.ProcessGroup:
+    """Return the cached TP subgroup sharing one KV head.
+
+    Ranks in unrelated PP stages may never instantiate this attention type.
+    Only the members of each disjoint subgroup participate in its creation.
+    """
+    if not 0 < num_query_groups < tp_group.size() or tp_group.size() % num_query_groups:
+        raise ValueError("GQA KV groups require fewer KV heads than TP ranks and an even split")
+    if num_query_groups == 1:
+        return tp_group
+    key = (tp_group, num_query_groups)
+    if key not in _GQA_KV_GROUPS:
+        width = tp_group.size() // num_query_groups
+        start = tp_group.rank() // width * width
+        ranks = torch.distributed.get_process_group_ranks(tp_group)[start : start + width]
+        group = create_group(
+            ranks=ranks,
+            backend=torch.distributed.get_backend(tp_group),
+            use_local_synchronization=True,
+            group_desc="GQA_KV_GROUP",
+        )
+        if group.rank() != tp_group.rank() % width:
+            raise RuntimeError("GQA subgroup ranks must follow the tensor parallel rank order")
+        _GQA_KV_GROUPS[key] = group
+    return _GQA_KV_GROUPS[key]
+
+
+######## FlagScale End ########
 def generate_masked_orthogonal_rank_groups(
     world_size: int, parallel_size: List[int], mask: List[bool]
 ) -> List[List[int]]:
@@ -2756,6 +2788,7 @@ def destroy_model_parallel():
 
     global _TENSOR_MODEL_PARALLEL_GROUP
     _TENSOR_MODEL_PARALLEL_GROUP = None
+    _GQA_KV_GROUPS.clear()  # FlagScale Modify
 
     global _PIPELINE_MODEL_PARALLEL_GROUP
     _PIPELINE_MODEL_PARALLEL_GROUP = None
