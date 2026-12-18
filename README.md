@@ -25,15 +25,19 @@ This repository contains two components: **Megatron-LM** and **Megatron Core**.
 
 ## Supported Chips
 
-| Chip Vendor | Status |
-|-------------|--------|
-| Huawei Ascend NPU | Supported |
-| Moore Threads MUSA | Supported |
-| Baidu KunLunXin XPU | Supported |
-| Enflame GCU | Supported |
-| Biren SUPA | Supported |
-| Alibaba TXDA | Supported |
-| MetaX GPU | Supported |
+| Chip Vendor | Status | Reference |
+|-------------|--------|-----------|
+| NVIDIA | Supported | - |
+| Ascend | Supported | - |
+| Moore Threads | Supported | - |
+| T-Head | Supported | - |
+| Enflame | Supported | - |
+| Hygon | Supported | - |
+| MetaX | Supported | - |
+| Iluvatar | Supported | - |
+| KunLunXin | Supported | - |
+| Tsingmicro | Supported | - |
+| Biren | Supported | - |
 
 ## Getting Started
 
