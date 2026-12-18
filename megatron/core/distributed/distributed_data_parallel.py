@@ -120,6 +120,13 @@ class DistributedDataParallel(_BaseDataParallel):
                 "supervised_token_lm_head is incompatible with overlap_param_gather: "
                 "the supervised-token projection bypasses the output layer's parameter-gather hook."
             )
+        ######## FlagScale Begin ########
+        # The overlap schedule can read the gate outside the shared expert pre-hook.
+        if ddp_config.overlap_param_gather and config.moe_shared_expert_sequence_local:
+            raise ValueError(
+                "moe_shared_expert_sequence_local is incompatible with overlap_param_gather."
+            )
+        ######## FlagScale End ########
         super().__init__(config=config, module=module)
         if has_config_logger_enabled(config):
             log_config_to_disk(config, locals(), prefix=type(self).__name__)

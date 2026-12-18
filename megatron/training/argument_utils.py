@@ -291,6 +291,16 @@ def core_transformer_config_from_args(args, config_class=None):
         assert not args.multi_latent_attention, "Multi latent attention with heterogeneous layers is not supported."
         config_class = HeterogeneousTransformerConfig
 
+    ######## FlagScale Begin ########
+    if getattr(args, 'moe_shared_expert_sequence_local', False) and any(
+        getattr(args, option, False)
+        for option in ('overlap_param_gather', 'use_torch_fsdp2', 'use_megatron_fsdp')
+    ):
+        raise ValueError(
+            'moe_shared_expert_sequence_local does not support overlap_param_gather or FSDP.'
+        )
+    ######## FlagScale End ########
+
     # Translate args to core transformer configuration
     kw_args = {}
     for f in dataclasses.fields(config_class):
