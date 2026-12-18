@@ -1,5 +1,6 @@
 # Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
+from dataclasses import replace
 from unittest import mock
 
 import pytest
@@ -42,6 +43,18 @@ try:
     HAVE_FLA = True
 except ImportError:
     HAVE_FLA = False
+
+
+def test_gdn_recompute_requires_gdn_or_hybrid_model():
+    """Reject GDN recomputation on a standard Transformer."""
+    with pytest.raises(ValueError, match="gdn in recompute_modules"):
+        TransformerConfig(
+            num_layers=1,
+            hidden_size=256,
+            num_attention_heads=8,
+            recompute_granularity="selective",
+            recompute_modules=["gdn"],
+        )
 
 
 @pytest.mark.parametrize(
@@ -140,6 +153,65 @@ class TestGatedDeltaNet:
         assert (
             output.dtype == hidden_states.dtype
         ), f"Output dtype {output.dtype=} mismatch with {hidden_states.dtype=}"
+
+    @pytest.fixture
+    def fresh_gdn_compile_cache(self):
+        """Keep replay layouts from exhausting Dynamo's recompile limit in other tests."""
+        torch.compiler.reset()
+        yield
+        torch.compiler.reset()
+
+    @pytest.mark.usefixtures("fresh_gdn_compile_cache")
+    def test_selective_gdn_recompute(self):
+        """Check packed GDN replay, including the output projection, and all gradients."""
+        config = replace(
+            self.transformer_config,
+            recompute_granularity="selective",
+            recompute_modules=["gdn", "moe"],
+        )
+        model = (
+            GatedDeltaNet(
+                config,
+                submodules=get_experimental_attention_variant_module_spec(config=config).submodules,
+                layer_number=1,
+                pg_collection=self.gdn.pg_collection,
+            )
+            .cuda()
+            .bfloat16()
+        )
+        model.load_state_dict(self.gdn.state_dict())
+        packed = make_test_packed_seq_params(cu_seqlens=[0, 64, 192])
+        x = torch.randn(
+            192 // self.sp_size // self.cp_size,
+            1,
+            config.hidden_size,
+            device="cuda",
+            dtype=torch.bfloat16,
+            requires_grad=True,
+        )
+        ref_x = x.detach().clone().requires_grad_(True)
+        ref, _ = self.gdn(ref_x, None, packed_seq_params=packed)
+        grad = torch.randn_like(ref)
+        ref.backward(grad)
+
+        with mock.patch.object(model.out_proj, "forward", wraps=model.out_proj.forward) as proj:
+            out, _ = model(x, None, packed_seq_params=packed)
+            assert proj.call_count == 1
+            out.backward(grad)
+            assert proj.call_count == 2
+
+        torch.testing.assert_close(out, ref)
+        torch.testing.assert_close(x.grad, ref_x.grad)
+        reference = dict(self.gdn.named_parameters())
+        for name, param in model.named_parameters():
+            if param.requires_grad:
+                assert param.grad is not None, name
+                torch.testing.assert_close(param.grad, reference[name].grad)
+
+        model.eval()
+        with mock.patch("megatron.core.tensor_parallel.checkpoint") as checkpoint:
+            model(x, None, packed_seq_params=packed)
+            checkpoint.assert_not_called()
 
     def test_gated_output_norm_fusion(self):
         gdn = self.gdn
