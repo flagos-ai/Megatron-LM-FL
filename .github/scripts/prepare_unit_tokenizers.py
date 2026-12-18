@@ -40,8 +40,21 @@ def prepare(source, target, required):
         shutil.copytree(Path(directory) / "tokenizers", target, dirs_exist_ok=True)
 
 
+ILUVATAR_REQUIRED = REQUIRED + (
+    "huggingface/config.json",
+    "huggingface/tokenizer_config.json",
+    "huggingface/tokenizer.json",
+    "huggingface/tokenizer_metadata.json",
+    "sentencepiece/tokenizer.model",
+    "sentencepiece/tokenizer_metadata.json",
+    "multimodal/tokenizer.json",
+    "multimodal/tokenizer_config.json",
+    "megatron/bert-vocab.txt",
+)
+
+
 if __name__ == "__main__":
-    requirements = {"ppu": REQUIRED}
+    requirements = {"ppu": REQUIRED, "iluvatar": ILUVATAR_REQUIRED}
     prepare(
         Path("/home/gitlab-runner/tokenizers"),
         Path("/opt/data/tokenizers"),
