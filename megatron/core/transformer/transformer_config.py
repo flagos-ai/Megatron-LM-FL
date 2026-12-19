@@ -485,6 +485,10 @@ class TransformerConfig(ModelParallelConfig):
     text_embedding_reduce_scatter: bool = False
     """Fuse the text-only embedding reduction and sequence-parallel scatter."""
 
+    retained_attention_layers_per_stage: Optional[List[int]] = None
+    """Number of leading standard attention layers to retain per pipeline chunk, in
+    VP-major, PP-minor order. Checkpoint only the MLP on the selected layers."""
+
     retained_swiglu_recompute_stages: Optional[List[int]] = None
     """Pipeline stages that checkpoint SwiGLU on layers retained by block recomputation."""
 
@@ -1888,6 +1892,22 @@ class TransformerConfig(ModelParallelConfig):
             raise ValueError(
                 "Currently there is no support for Pipeline parallelism with CPU offloading"
             )
+
+        if self.retained_attention_layers_per_stage is not None:
+            if self.recompute_granularity != "full" or (
+                self.recompute_method == "uniform" and self.recompute_num_layers != 1
+            ):
+                raise ValueError(
+                    "retained_attention_layers_per_stage requires full recomputation with "
+                    "block or single-layer uniform checkpointing."
+                )
+            if self.cuda_graph_impl != "none":
+                raise ValueError("Attention retention does not support CUDA graphs.")
+            if any(
+                type(count) is not int or count < 0
+                for count in self.retained_attention_layers_per_stage
+            ):
+                raise ValueError("Retained attention layer counts must be nonnegative integers.")
 
         if self.cpu_offloading and self.recompute_granularity is not None:
             raise ValueError(
