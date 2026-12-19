@@ -768,13 +768,16 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(test_file, training_files)
         for name, platform in platforms.items():
             with self.subTest(platform=name):
-                # Ascend, Hygon, and MUSA execute training; other platforms keep it ignored.
+                # CUDA, Ascend, Hygon, and MUSA execute training.
                 self.assertEqual(
-                    "training" in execution_names(plan, name), name in {"ascend", "hygon", "musa"}
+                    "training" in execution_names(plan, name),
+                    name in {"cuda", "ascend", "hygon", "musa"},
                 )
                 ignored = platform.data["test_matrix"]["unit"]["ignored_tests"]
                 self.assertNotIn(test_file, ignored)
-                self.assertEqual(msc_case in ignored, name in {"ascend", "enflame", "hygon", "ppu"})
+                self.assertEqual(
+                    msc_case in ignored, name in {"cuda", "ascend", "enflame", "hygon", "ppu"}
+                )
 
     def test_direct_group_ignored_on_selected_platform_blocks_the_plan(self):
         plan = build_plan(["megatron/plugin/Ascend/ascend_plugin.py"], platforms=["musa"])
@@ -845,7 +848,10 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(plan["plan_status"], "ready")
         self.assertEqual(plan["catalog_completeness"], "partial")
         self.assertEqual(len(plan["selected_logical_groups"]), 18)
-        self.assertEqual(len(plan["expected_unit_groups"]["cuda"]), 14)
+        self.assertEqual(len(plan["expected_unit_groups"]["cuda"]), 17)
+        self.assertTrue(
+            {"training", "ssm", "resharding"} <= execution_names(plan, "cuda")
+        )
 
     def test_configured_selection_excludes_not_onboarded_groups(self):
         plan = build_plan([], selection="configured", event="schedule", platforms=["cuda"])
@@ -858,7 +864,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(set(plan["selected_logical_groups"]) & not_onboarded, set())
         self.assertEqual(
             {group["name"] for group in platform_plan(plan, "cuda")["ignored"]},
-            {"resharding", "ssm", "training"},
+            set(),
         )
 
     def test_configured_selection_ignores_changed_files(self):
