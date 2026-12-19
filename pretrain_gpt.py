@@ -449,6 +449,12 @@ if __name__ == "__main__":
     # Optionally enable inprocess restart on pretrain
     pretrain, store = inprocess_restart.maybe_wrap_for_inprocess_restart(pretrain)
 
+    # Install the direct FL activation-offload port. It is an identity path
+    # unless --fl-patch-te is provided.
+    from megatron.plugin.fl_offload.install import install as install_fl_offload
+
+    install_fl_offload()
+
     args = parse_and_validate_args(
         extra_args_provider=add_modelopt_args if has_nvidia_modelopt else None,
         args_defaults={'tokenizer_type': 'GPT2BPETokenizer'},
