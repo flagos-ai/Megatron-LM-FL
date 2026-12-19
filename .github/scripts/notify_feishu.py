@@ -108,10 +108,7 @@ def main():
     pr_title = os.environ.get("PR_TITLE", "")
 
     short_sha = sha[:7]
-    run_url = (
-        os.environ.get("OVERRIDE_RUN_URL")
-        or f"{server_url}/{repo}/actions/runs/{run_id}"
-    )
+    run_url = os.environ.get("OVERRIDE_RUN_URL") or f"{server_url}/{repo}/actions/runs/{run_id}"
 
     # --- 1. Obtain tenant_access_token ---
     token_req = urllib.request.Request(
@@ -124,17 +121,11 @@ def main():
 
     tenant_token = token_data.get("tenant_access_token", "")
     if not tenant_token:
-        print(
-            f"::warning::Failed to obtain tenant_access_token: {token_data}",
-            file=sys.stderr,
-        )
+        print(f"::warning::Failed to obtain tenant_access_token: {token_data}", file=sys.stderr)
         sys.exit(1)
 
     # --- 2. Build message card ---
-    status_map = {
-        "success": ("✅", "Success", "green"),
-        "cancelled": ("⚠️", "Cancelled", "orange"),
-    }
+    status_map = {"success": ("✅", "Success", "green"), "cancelled": ("⚠️", "Cancelled", "orange")}
     emoji, text, color = status_map.get(ci_status, ("❌", "Failed", "red"))
 
     title = f"CI {text} — {repo}"
@@ -143,32 +134,20 @@ def main():
 
     card_content = {
         "config": {"wide_screen_mode": True},
-        "header": {
-            "title": {"tag": "plain_text", "content": title},
-            "template": color,
-        },
+        "header": {"title": {"tag": "plain_text", "content": title}, "template": color},
         "elements": [
             {
                 "tag": "div",
                 "fields": [
                     {
                         "is_short": True,
-                        "text": {
-                            "tag": "lark_md",
-                            "content": f"**Workflow:** {workflow}",
-                        },
+                        "text": {"tag": "lark_md", "content": f"**Workflow:** {workflow}"},
                     },
                     {
                         "is_short": True,
-                        "text": {
-                            "tag": "lark_md",
-                            "content": f"**Status:** {emoji} {text}",
-                        },
+                        "text": {"tag": "lark_md", "content": f"**Status:** {emoji} {text}"},
                     },
-                    {
-                        "is_short": True,
-                        "text": {"tag": "lark_md", "content": f"**Branch:** {ref}"},
-                    },
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**Branch:** {ref}"}},
                     {
                         "is_short": True,
                         "text": {
@@ -178,10 +157,7 @@ def main():
                     },
                     {
                         "is_short": False,
-                        "text": {
-                            "tag": "lark_md",
-                            "content": f"**Commit:** {short_sha}",
-                        },
+                        "text": {"tag": "lark_md", "content": f"**Commit:** {short_sha}"},
                     },
                 ]
                 + (
@@ -192,7 +168,7 @@ def main():
                                 "tag": "lark_md",
                                 "content": f"**PR:** [{repo}#{pr_number}]({server_url}/{repo}/pull/{pr_number})",
                             },
-                        },
+                        }
                     ]
                     if pr_number
                     else []
@@ -201,11 +177,8 @@ def main():
                     [
                         {
                             "is_short": False,
-                            "text": {
-                                "tag": "lark_md",
-                                "content": f"**Title:** {pr_title}",
-                            },
-                        },
+                            "text": {"tag": "lark_md", "content": f"**Title:** {pr_title}"},
+                        }
                     ]
                     if pr_title
                     else []
@@ -227,21 +200,14 @@ def main():
     }
 
     body = json.dumps(
-        {
-            "receive_id": chat_id,
-            "msg_type": "interactive",
-            "content": json.dumps(card_content),
-        }
+        {"receive_id": chat_id, "msg_type": "interactive", "content": json.dumps(card_content)}
     ).encode()
 
     # --- 3. Send message ---
     msg_req = urllib.request.Request(
         "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id",
         data=body,
-        headers={
-            "Authorization": f"Bearer {tenant_token}",
-            "Content-Type": "application/json",
-        },
+        headers={"Authorization": f"Bearer {tenant_token}", "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(msg_req) as resp:
         result = json.loads(resp.read())

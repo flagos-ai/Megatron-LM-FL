@@ -1379,8 +1379,13 @@ def get_align_size_for_quantization(config: TransformerConfig) -> int:
         return get_fp8_align_size(config.fp8_recipe)
     if config.fp4:
         return get_fp4_align_size(config.fp4_recipe)
-    # Only FP8 or FP4 requires padding. Defaults to 0.
-    return 0
+    # Align to 16 tokens for non-quantized modes. The DeepEP flex dispatcher
+    # relies on fused_permute_and_pad_with_probs (which requires align_size > 0)
+    # to pad each expert's token count to a multiple of align_size before grouped
+    # GEMM. Without this padding the cuBLASLt multi-stream grouped GEMM sees
+    # unaligned M dimensions, causing ~20% throughput regression in BF16 MoE
+    # training. See docs/deepep-throughput-regression-analysis.md for details.
+    return 16
 
 
 def skip_routed_expert_padding(config: TransformerConfig) -> bool:
