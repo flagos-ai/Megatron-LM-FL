@@ -23,6 +23,22 @@ This repository contains two components: **Megatron-LM** and **Megatron Core**.
 
 **[Megatron Bridge](https://github.com/NVIDIA-NeMo/Megatron-Bridge)** provides bidirectional Hugging Face ↔ Megatron checkpoint conversion with production-ready recipes.
 
+## Supported Chips
+
+| Chip Vendor | Status | Reference |
+|-------------|--------|-----------|
+| NVIDIA | Supported | - |
+| Ascend | Supported | - |
+| Moore Threads | Supported | - |
+| T-Head | Supported | - |
+| Enflame | Supported | - |
+| Hygon | Supported | - |
+| MetaX | Supported | - |
+| Iluvatar | Supported | - |
+| KunLunXin | Supported | - |
+| Tsingmicro | Supported | - |
+| Biren | Supported | - |
+
 ## Getting Started
 
 **Install from PyPI:**
