@@ -91,6 +91,7 @@ def _mla_rope_fwd_inplace_kernel(
     cp_size,
     INVERSE: tl.constexpr,
     REMOVE_INTERLEAVING: tl.constexpr,
+    NPU: tl.constexpr,
     BLOCK_H: tl.constexpr,
 ):
     """
@@ -145,7 +146,12 @@ def _mla_rope_fwd_inplace_kernel(
     x_left = x_1 * cos_left - x_2 * sin_left
     x_right = x_2 * cos_right + x_1 * sin_right
 
-    if REMOVE_INTERLEAVING:
+    if REMOVE_INTERLEAVING and NPU:
+        # Keep both lanes of each pair in one contiguous NPU write. Two
+        # strided in-place stores can update the same memory block.
+        pairs = tl.reshape(tl.join(x_left, x_right), (BLOCK_H, emb_dim))
+        tl.store(Q + x_off + tl.arange(0, emb_dim)[None, :], pairs, mask=mask)
+    elif REMOVE_INTERLEAVING:
         tl.store(Q + x_1_off, x_left, mask=mask)
         tl.store(Q + x_2_off, x_right, mask=mask)
     else:
@@ -178,6 +184,7 @@ def _mla_rope_bwd_inplace_kernel(
     cp_size,
     INVERSE: tl.constexpr,
     REMOVE_INTERLEAVING: tl.constexpr,
+    NPU: tl.constexpr,
     BLOCK_H: tl.constexpr,
 ):
     """
@@ -241,8 +248,12 @@ def _mla_rope_bwd_inplace_kernel(
         # The split input and interleaved output layouts alias. Finish all loads
         # before any warp stores to the overlapping destination addresses.
         tl.debug_barrier()
-    tl.store(DO + x_1_off, x_1, mask=mask)
-    tl.store(DO + x_2_off, x_2, mask=mask)
+    if REMOVE_INTERLEAVING and NPU:
+        pairs = tl.reshape(tl.join(x_1, x_2), (BLOCK_H, emb_dim))
+        tl.store(DO + x_off + tl.arange(0, emb_dim)[None, :], pairs, mask=mask)
+    else:
+        tl.store(DO + x_1_off, x_1, mask=mask)
+        tl.store(DO + x_2_off, x_2, mask=mask)
 
 
 _autotuned_mla_rope_fwd_inplace_kernel = triton.autotune(
@@ -352,6 +363,7 @@ class _FusedMLARoPEInplace(torch.autograd.Function):
             cp_size,
             INVERSE=inverse,
             REMOVE_INTERLEAVING=remove_interleaving,
+            NPU=cur_platform.device_name() == "npu",
         )
         ctx.save_for_backward(cos, sin, *(() if position_ids is None else (position_ids,)))
         ctx.has_position_ids = position_ids is not None
@@ -415,6 +427,7 @@ class _FusedMLARoPEInplace(torch.autograd.Function):
             ctx.cp_size,
             INVERSE=ctx.inverse,
             REMOVE_INTERLEAVING=ctx.remove_interleaving,
+            NPU=cur_platform.device_name() == "npu",
         )
         if ctx.cu_seqlens_q is None:
             grad = grad.view(max_seqlen, batch_size, nheads, headdim)

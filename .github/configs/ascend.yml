@@ -353,8 +353,6 @@ test_matrix:
       - tests/unit_tests/transformer/test_transformer_block.py
       - tests/unit_tests/transformer/test_transformer_block_custom_pgs.py
       # Specific failing nodes in transformer/ while keeping passing tests active.
-      - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_csa.py::TestApplyRope::test_apply_rope[ratio_1-4d-yarn-fused]
-      - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_csa.py::TestApplyRope::test_apply_rope[ratio_4-4d-yarn-fused]
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_capacity_forward_backward[True-1-1]
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_capacity_forward_backward[True-1-8]
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_capacity_forward_backward[True-4-2]
