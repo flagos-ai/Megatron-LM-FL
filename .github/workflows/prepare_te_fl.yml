@@ -176,7 +176,6 @@ jobs:
           ref: main
           path: te-fl
           fetch-depth: 1
-          submodules: recursive
 
       - name: Checkout TransformerEngine-FL (attempt 2)
         id: checkout_te_fl_2
@@ -188,7 +187,6 @@ jobs:
           ref: main
           path: te-fl
           fetch-depth: 1
-          submodules: recursive
 
       - name: Checkout TransformerEngine-FL (attempt 3)
         id: checkout_te_fl_3
@@ -199,7 +197,6 @@ jobs:
           ref: main
           path: te-fl
           fetch-depth: 1
-          submodules: recursive
 
       - name: Resolve TE-FL cache key
         id: cache_key
@@ -226,6 +223,24 @@ jobs:
         with:
           path: te-fl-wheel
           key: ${{ steps.cache_key.outputs.key }}
+
+      # The parent commit pins the submodule revisions. A cached wheel needs
+      # no source dependencies, especially the large CUTLASS checkout.
+      - name: Fetch TE-FL submodules on cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: te-fl
+        run: |
+          set -euo pipefail
+          git submodule sync --recursive
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --depth 1; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$((attempt * 10))"
+          done
 
       - name: Setup build environment
         if: steps.cache.outputs.cache-hit != 'true'
