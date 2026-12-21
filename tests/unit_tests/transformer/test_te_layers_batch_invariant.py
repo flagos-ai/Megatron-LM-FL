@@ -34,14 +34,20 @@ except ImportError:
 # Batch-Invariant test helpers
 # ============================================================================
 @pytest.fixture
-def _disable_tf32(monkeypatch):
-    # TE can disable direct cuDNN flag writes. Keep all other flags unchanged
-    # and restore both backends even when an assertion fails.
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
-    with torch.backends.cudnn.flags(
-        enabled=None, benchmark=None, benchmark_limit=None, deterministic=None, allow_tf32=False
-    ):
-        yield
+def _disable_tf32():
+    # The matmul backend exposes a dynamic attribute that cannot be deleted
+    # during monkeypatch teardown. Restore its value through the same setter.
+    matmul = torch.backends.cuda.matmul
+    previous = matmul.allow_tf32
+    matmul.allow_tf32 = False
+    try:
+        # TE may disable direct writes to cuDNN flags.
+        with torch.backends.cudnn.flags(
+            enabled=None, benchmark=None, benchmark_limit=None, deterministic=None, allow_tf32=False
+        ):
+            yield
+    finally:
+        matmul.allow_tf32 = previous
 
 
 def _split_concat_equal(layer, x_full, dim=0, forward_kwargs=None, out_dim_concat=0):
