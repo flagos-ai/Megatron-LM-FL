@@ -137,8 +137,15 @@ test_matrix:
       - tests/unit_tests/test_optimizer_cpu_offloading.py::test_overlap_cpu_optimizer_d2h_h2d_sync_correctness[True-sgd-0-1]
       - tests/unit_tests/test_optimizer_cpu_offloading.py::test_overlap_cpu_optimizer_d2h_h2d_sync_correctness[True-sgd-0-10]
       # Captured distributed-resume-stacks: rank 0 register_mem_pool, others
-      # teardown barrier. Preserve the non-manual-registration parameters.
+      # teardown barrier.
       - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-True-True-True]
+      # BI-V150 jobs 155307737539 and 156509063442: both workers were killed
+      # by pytest-timeout at 420s in each run. Recheck these exact cases on
+      # the next CoreX build. Keep the other FSDP and BERT variants enabled.
+      # All eight ranks stall in assert_close after the double-buffer step.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-False-True-False]
+      # Fully parallel load stalls in broadcast and the following CPU copy.
+      - tests/unit_tests/dist_checkpointing/models/test_bert_model.py::TestBERTModelReconfiguration::test_parallel_reconfiguration_e2e[True-src_tp_pp5-dest_tp_pp5-src_layer_spec5-dst_layer_spec5]
       # Upstream test_local.py byte-compares pickle streams with filecmp.cmp. The
       # intervening load deepcopies param_groups, so the interned keys min_lr/lr/
       # weight_decay lose their pickle memo references and are re-emitted as
