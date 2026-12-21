@@ -460,11 +460,10 @@ class UnitGroupTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 rows = (self.root / "hooks").read_text().splitlines()[-len(groups) :]
-                first, *middle, second = [row.split("|") for row in rows]
+                settings = [row.split("|") for row in rows]
+                first, second = settings[0], settings[-1]
                 if platform == "ascend":
-                    self.assertEqual(middle[0][4], "AICPU_CacheDisable")
-                    self.assertEqual(first[4], "AI_CPU")
-                    self.assertEqual(second[4], "AI_CPU")
+                    self.assertEqual([row[4] for row in settings], ["AI_CPU"] * len(groups))
                 if platform == "hygon":
                     self.assertEqual(first[5], "-q -o faulthandler_timeout=180")
                     self.assertEqual(second[5], "-q")
