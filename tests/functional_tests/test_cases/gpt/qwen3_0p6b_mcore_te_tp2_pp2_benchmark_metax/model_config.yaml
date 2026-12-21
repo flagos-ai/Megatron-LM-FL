@@ -8,7 +8,8 @@ ENV_VARS:
   BENCHMARK_TEST: 1
   # FlagGems 5.3.0rc2 rejects the scenario argument on some ranks. Select
   # the same MetaX GEMM implementation on every rank from the first step.
-  TE_FL_PER_OP: "${TE_FL_PER_OP};generic_gemm=impl:vendor.metax"
+  # Pair the vendor RMSNorm kernels for the repeated Q/K and block norms.
+  TE_FL_PER_OP: "${TE_FL_PER_OP};generic_gemm=impl:vendor.metax;rmsnorm_fwd=impl:vendor.metax;rmsnorm_bwd=impl:vendor.metax"
 MODEL_ARGS:
   --num-layers: 4
   --hidden-size: 1024
