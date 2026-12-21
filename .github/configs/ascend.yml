@@ -336,9 +336,6 @@ test_matrix:
       - tests/unit_tests/tokenizers/test_tokenizer.py
 
       # transformer (enabled on 910C)
-      # TP2 x CP4 all-to-all aborts the worker with AICPU 507018 on 910C
-      # (runs 49722606982 and 50259238634). Keep the CP and THD variants.
-      - tests/unit_tests/context_parallel/test_layout.py::test_layout_all_to_all_round_trip_and_backward[tp2-cp4]
       # Timeout (>180s) or full-file fail/error on 910C 8-rank runtime.
       - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_dsa.py
       - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_attention.py

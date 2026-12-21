@@ -137,8 +137,10 @@ class TestMoELayerDispatcherDiscrepancy:
         ag_moe_layer = layer.mlp
         ag_moe_layer.eval()
 
-        # Test allgather dispatcher
-        ag_output = ag_moe_layer(input)[0]
+        # This compares inference outputs only. Release expert activations
+        # before allocating a world-sized gather buffer on every rank.
+        with torch.no_grad():
+            ag_output = ag_moe_layer(input)[0]
         # Allgather the output to check if it's the same in all ranks
         ag_output_ag_shape = (torch.distributed.get_world_size(), *(ag_output.shape))
         ag_output_ag = torch.zeros(

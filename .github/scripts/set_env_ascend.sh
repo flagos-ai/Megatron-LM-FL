@@ -204,6 +204,11 @@ setup_build_environment() {
 ci_require_env CI_TEST_SUITE
 case "$CI_TEST_SUITE" in
   unit_group)
+    # The layout tests switch split sizes and process groups between AllToAllV
+    # calls. Avoid reusing AICPU plans across them on 910C (error 507018).
+    if [ "${CI_TEST_GROUP:-}" = transformer ]; then
+      ci_export_env HCCL_OP_EXPANSION_MODE AICPU_CacheDisable
+    fi
     install_flash_attn_collection_stub
     ;;
   unit)

@@ -225,6 +225,11 @@ setup_build_environment() {
 ci_require_env CI_TEST_SUITE
 case "$CI_TEST_SUITE" in
   unit_group)
+    # Dump Python stacks before the RCCL watchdog aborts the worker. The
+    # teardown stack alone does not identify the rank that stopped first.
+    if [ "${CI_TEST_GROUP:-}" = transformer ]; then
+      ci_export_env PYTEST_ADDOPTS "${PYTEST_ADDOPTS:-} -o faulthandler_timeout=180"
+    fi
     ;;
   unit)
     setup_unit_environment
