@@ -336,6 +336,8 @@ test_matrix:
       - tests/unit_tests/tokenizers/test_tokenizer.py
 
       # transformer (enabled on 910C)
+      # Ascend 910C fails in aclnnIsFinite with runtime error 507018.
+      - tests/unit_tests/context_parallel/test_layout.py
       # Timeout (>180s) or full-file fail/error on 910C 8-rank runtime.
       - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_dsa.py
       - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_attention.py
