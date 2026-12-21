@@ -17,48 +17,51 @@ validate_cuda_capacity() {
   ci_validate_device_capacity "$device_count"
 }
 
-install_nvrx() {
-  local attempt
-  local download_root
-  # Prefer a mounted host cache; github access is flaky from the CI network.
-  if [ -d /opt/nvrx-cache/nvidia-resiliency-ext/.git ]; then
-    # poetry-dynamic-versioning writes pyproject.toml during metadata
-    # generation, so the read-only cache must be copied before installing.
-    local cached=/tmp/nvrx-from-cache
-    rm -rf "$cached"
-    cp -a /opt/nvrx-cache/nvidia-resiliency-ext "$cached"
-    python3 -m pip install -e "$cached" --no-cache-dir
-    return $?
-  fi
-
+# Both source dependencies share the 30-minute setup budget. Bound the Git
+# transfers separately from pip so a stalled fetch can retry on a clean tree.
+install_cuda_git_dependency() {
+  local repo="$1" ref="$2"
+  shift 2
+  local attempt download_root
+  local -a git_args=(-c http.version=HTTP/1.1)
   if ! command -v timeout >/dev/null 2>&1; then
-    echo "::error::GNU timeout is required for the NVRx download" >&2
+    echo "::error::GNU timeout is required to download $repo" >&2
     return 1
+  fi
+  if [ "$repo" = NVIDIA/nvidia-resiliency-ext ]; then
+    git_args+=(-c "http.proxy=${NVRX_GIT_PROXY:-}")
   fi
 
   for attempt in 1 2 3; do
-    # A fresh directory prevents a partial clone from breaking subsequent attempts.
-    download_root=$(mktemp -d /tmp/megatron-nvrx.XXXXXX)
-    echo "Downloading NVRx: attempt $attempt/3"
-
-    if timeout --kill-after=10s 300s \
-      git -c http.version=HTTP/1.1 -c http.proxy="${NVRX_GIT_PROXY:-}" clone \
-        --depth 1 \
-        --single-branch \
-        --branch v0.6.0-main \
-        https://github.com/NVIDIA/nvidia-resiliency-ext.git \
-        "$download_root/source"; then
-      python3 -m pip install -e "$download_root/source" --no-cache-dir || return $?
+    download_root=$(mktemp -d /tmp/megatron-cuda-dep.XXXXXX)
+    echo "Downloading $repo@$ref: attempt $attempt/3"
+    if timeout --kill-after=10s 120s git "${git_args[@]}" clone \
+        --depth 1 --single-branch --branch "$ref" \
+        "https://github.com/$repo.git" "$download_root/source"; then
+      python3 -m pip install --no-cache-dir "$@" "$download_root/source" || return $?
       return 0
     fi
-
     if [ "$attempt" -lt 3 ]; then
       sleep 10
     fi
   done
 
-  echo "::error::NVRx download failed after 3 attempts" >&2
+  echo "::error::$repo@$ref download failed after 3 attempts" >&2
   return 1
+}
+
+install_nvrx() {
+  # Poetry writes pyproject.toml during metadata generation. Use a private
+  # editable copy when the runner supplies a read-only checkout.
+  if [ -d /opt/nvrx-cache/nvidia-resiliency-ext/.git ]; then
+    local cached
+    cached=$(mktemp -d /tmp/megatron-nvrx.XXXXXX)
+    cp -a /opt/nvrx-cache/nvidia-resiliency-ext "$cached/source"
+    python3 -m pip install -e "$cached/source" --no-cache-dir
+    return $?
+  fi
+
+  install_cuda_git_dependency NVIDIA/nvidia-resiliency-ext v0.6.0-main -e
 }
 
 setup_unit_environment() {
@@ -87,9 +90,7 @@ setup_unit_environment() {
 
   install_nvrx
   python3 -m pip install protobuf==6.33.1
-  python3 -m pip install \
-    git+https://github.com/NVIDIA-NeMo/Emerging-Optimizers.git@v0.2.0 \
-    --no-cache-dir
+  install_cuda_git_dependency NVIDIA-NeMo/Emerging-Optimizers v0.2.0
 
   ci_install_project
   python3 -c \
