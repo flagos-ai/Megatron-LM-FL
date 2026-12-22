@@ -144,8 +144,23 @@ test_matrix:
       # the next CoreX build. Keep the other FSDP and BERT variants enabled.
       # All eight ranks stall in assert_close after the double-buffer step.
       - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-False-True-False]
+      # BI-V150 job 156839837647: the last remaining combination stalls the same
+      # way. The parametrize list is (8,False,True,False), (8,True,True,False),
+      # (8,True,True,True), so all three share fsdp_double_buffer=True and all
+      # three now stall; nccl_ub is not the discriminator. Every rank reports
+      # "NCCL WARN Cuda failure 1 'invalid argument'" before the stall. This
+      # entry completes the test, so no further combination can appear. Drop all
+      # three entries together once CoreX supports the double-buffer path.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-True-True-False]
       # Fully parallel load stalls in broadcast and the following CPU copy.
       - tests/unit_tests/dist_checkpointing/models/test_bert_model.py::TestBERTModelReconfiguration::test_parallel_reconfiguration_e2e[True-src_tp_pp5-dest_tp_pp5-src_layer_spec5-dst_layer_spec5]
+      # BI-V150 job 156839837647: killed by pytest-timeout at 420s, all ranks in
+      # assert_close. This is parametrize index 6, (2,4)->(4,2) with mixed
+      # local->te specs. use_fpsl alone does not predict it: indices 2 and 4 also
+      # set use_fpsl=True and completed in the same run. Indices 7-10 sit after
+      # this one and have never executed on BI-V150, because the timeout ends
+      # the group here; they may need their own entries once this one is skipped.
+      - tests/unit_tests/dist_checkpointing/models/test_gpt_model.py::TestGPTModelReconfiguration::test_parallel_reconfiguration_e2e[True-tp-dp-pp-tp-dp-pp-src_tp_pp6-dest_tp_pp6-True-get_gpt_layer_local_spec-get_gpt_layer_with_transformer_engine_spec]
       # Upstream test_local.py byte-compares pickle streams with filecmp.cmp. The
       # intervening load deepcopies param_groups, so the interned keys min_lr/lr/
       # weight_decay lose their pickle memo references and are re-emitted as

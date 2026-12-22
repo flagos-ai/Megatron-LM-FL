@@ -338,6 +338,19 @@ test_matrix:
       # transformer (enabled on 910C)
       # Ascend 910C fails in aclnnIsFinite with runtime error 507018.
       - tests/unit_tests/context_parallel/test_layout.py
+      # The fused MLA RoPE kernel is not bit-exact across replays on 910C when
+      # the harness adds RacingStreams side-stream GEMM pressure
+      # (contention=True): 1857/2097152 output and 512/2097152 gradient elements
+      # differ, max |diff| 3.89, on all eight ranks.
+      # Pre-existing, not a regression: this case never executed on Ascend
+      # before #270 quarantined test_layout.py, because the aicpu abort there
+      # killed the group first (run 48187952075 transformer log: zero
+      # occurrences of this node id). The NPU store path added by 11d4ca395 is
+      # taken here (remove_interleaving=True) and fixed the uncontended cases,
+      # but contention still reproduces. enflame, hygon and metax pass the same
+      # case in this run. Owner: fused_mla_yarn_rope_apply.py NPU branch.
+      # Evidence: ~/Desktop/cicd-evidence/mlfl-pr266/
+      - tests/unit_tests/transformer/experimental_attention_variant/test_csa_fused_sparse_attention.py::test_contiguous_thd_rope_and_teacher_replay
       # Timeout (>180s) or full-file fail/error on 910C 8-rank runtime.
       - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_dsa.py
       - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_attention.py
