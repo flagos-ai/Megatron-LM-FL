@@ -336,7 +336,6 @@ class TestRouterAuxLoss:
     )
     @pytest.mark.parametrize("aux_type", ["aux_loss", "seq_aux_loss", "global_aux_loss"])
     def test_aux_loss_fusion_equivalence(self, aux_type):
-        _require_fused_aux_kernels(router=True)
         # Compare fused vs unfused aux loss path to ensure numerical equivalence
         router_ref = self.new_router(
             moe_router_load_balancing_type=aux_type, moe_aux_loss_coeff=1.0, moe_router_dtype="fp32"
@@ -765,25 +764,6 @@ class TestPaddingMaskAuxLoss:
 
 
 ######## FlagScale Begin ########
-def _require_fused_aux_kernels(*, router=False):
-    # TE-FL exposes Python wrappers even when the active backend has no kernels.
-    if moe_utils.fused_moe_aux_loss is None or (
-        router and moe_utils.fused_compute_score_for_moe_aux_loss is None
-    ):
-        pytest.skip("TE fused auxiliary operators unavailable")
-
-    import transformer_engine_torch as tex
-
-    ops = ["fused_moe_aux_loss"]
-    if router:
-        ops.extend(["fused_topk_with_score_function", "fused_score_for_moe_aux_loss"])
-    for op in ops:
-        for direction in ("fwd", "bwd"):
-            name = f"{op}_{direction}"
-            if not hasattr(tex, name):
-                pytest.skip(f"TE backend does not provide {name}")
-
-
 @pytest.mark.parametrize('device', ['cpu', 'cuda'])
 @pytest.mark.parametrize('fused', [False, True])
 @pytest.mark.parametrize('device_count', [False, True])
@@ -794,8 +774,8 @@ def test_aux_loss_safe_normalization(fused, device_count, history, valid_tokens,
         pytest.skip('TE fused auxiliary loss requires CUDA')
     if device == 'cuda' and not torch.cuda.is_available():
         pytest.skip('requires CUDA')
-    if fused:
-        _require_fused_aux_kernels()
+    if fused and moe_utils.fused_moe_aux_loss is None:
+        pytest.skip('TE fused aux-loss kernel unavailable')
     probs = torch.tensor([[0.1, 0.2, 0.3, 0.4]] * 4, device=device, requires_grad=True)
     mask = torch.arange(4, device=device) < valid_tokens
     counts = (
@@ -834,8 +814,11 @@ def test_empty_router_aux_loss_and_history(monkeypatch, loss_type, fused, with_h
     from megatron.core.transformer.transformer_config import TransformerConfig
     from tests.unit_tests.test_utilities import Utils
 
-    if fused:
-        _require_fused_aux_kernels(router=True)
+    if fused and (
+        moe_utils.fused_moe_aux_loss is None
+        or moe_utils.fused_compute_score_for_moe_aux_loss is None
+    ):
+        pytest.skip('TE fused auxiliary operators unavailable')
     Utils.initialize_model_parallel()
     try:
         config = TransformerConfig(

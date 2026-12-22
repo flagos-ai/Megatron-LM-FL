@@ -17,7 +17,6 @@ from megatron.core.models.gpt.experimental_attention_variant_module_specs import
 )
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
-from megatron.core.transformer.experimental_attention_variant import dsa
 from megatron.core.transformer.experimental_attention_variant.dsa import DSAIndexerLossAutoScaler
 from megatron.core.transformer.spec_utils import build_module
 from megatron.core.transformer.transformer_config import MLATransformerConfig
@@ -258,19 +257,6 @@ def _apply_rotary_emb(
     x1, x2 = torch.chunk(out, 2, dim=-1)
     out = torch.stack((x1, x2), dim=-1).flatten(start_dim=-2)
     return torch.cat((out, x_pass), dim=-1)
-
-
-def _dense_hadamard_transform(x: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
-    """Use a Sylvester matrix independent of the native reference's butterfly."""
-    n = x.size(-1)
-    if n <= 0 or n & (n - 1):
-        raise ValueError(f"Hadamard transform requires power-of-two last dim, got {n}")
-    matrix = torch.ones(1, 1, device="cpu", dtype=torch.float32)
-    while matrix.size(0) < n:
-        top = torch.cat((matrix, matrix), dim=1)
-        bottom = torch.cat((matrix, -matrix), dim=1)
-        matrix = torch.cat((top, bottom), dim=0)
-    return (F.linear(x.float(), matrix.to(x.device)) * scale).to(x.dtype)
 
 
 def _native_hadamard_transform(x: torch.Tensor) -> torch.Tensor:
@@ -918,9 +904,6 @@ class TestDSv4HybridNativeParity:
     ):
         if use_fused_kernels:
             _skip_if_real_kernels_unavailable(need_flash_mla=True)
-        elif compress_ratio == 4 and dsa.hadamard_transform is None:
-            # Keep unfused indexer parity coverage on images without the CUDA extension.
-            monkeypatch.setattr(dsa, "hadamard_transform", _dense_hadamard_transform)
         major, _ = torch.cuda.get_device_capability()
         if (
             major == 9

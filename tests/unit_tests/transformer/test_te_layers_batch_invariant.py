@@ -33,23 +33,6 @@ except ImportError:
 # ============================================================================
 # Batch-Invariant test helpers
 # ============================================================================
-@pytest.fixture
-def _disable_tf32():
-    # The matmul backend exposes a dynamic attribute that cannot be deleted
-    # during monkeypatch teardown. Restore its value through the same setter.
-    matmul = torch.backends.cuda.matmul
-    previous = matmul.allow_tf32
-    matmul.allow_tf32 = False
-    try:
-        # TE may disable direct writes to cuDNN flags.
-        with torch.backends.cudnn.flags(
-            enabled=None, benchmark=None, benchmark_limit=None, deterministic=None, allow_tf32=False
-        ):
-            yield
-    finally:
-        matmul.allow_tf32 = previous
-
-
 def _split_concat_equal(layer, x_full, dim=0, forward_kwargs=None, out_dim_concat=0):
     forward_kwargs = forward_kwargs or {}
     b = x_full.shape[dim]
@@ -111,8 +94,9 @@ def _random_splits(total, num_parts):
 # ============================================================================
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_column_parallel_linear_batch_invariant_randomized():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -156,8 +140,9 @@ def test_te_column_parallel_linear_batch_invariant_randomized():
     Utils.destroy_model_parallel()
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_row_parallel_linear_batch_invariant_randomized():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -201,8 +186,9 @@ def test_te_row_parallel_linear_batch_invariant_randomized():
     Utils.destroy_model_parallel()
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_layernorm_column_parallel_linear_batch_invariant_randomized():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -246,8 +232,9 @@ def test_te_layernorm_column_parallel_linear_batch_invariant_randomized():
     Utils.destroy_model_parallel()
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_norm_batch_invariant_randomized():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -278,8 +265,9 @@ def test_te_norm_batch_invariant_randomized():
     Utils.destroy_model_parallel()
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_column_parallel_linear_batch_invariant_randomized():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -327,8 +315,9 @@ def test_column_parallel_linear_batch_invariant_randomized():
     not (is_te_min_version("2.10.0") and HAVE_FA3),
     reason="TE attention BIK tests require TE >= 2.10.0 and FlashAttention-3",
 )
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_attention_layer_batch_invariant_randomized():
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
     os.environ["NVTE_FUSED_ATTN"] = "0"
@@ -418,9 +407,10 @@ def test_te_attention_layer_batch_invariant_randomized():
 # ============================================================================
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_column_parallel_linear_parity():
     """Test that batch-invariant and regular TE linear produce same forward/backward results."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -512,9 +502,10 @@ def test_te_column_parallel_linear_parity():
     Utils.destroy_model_parallel()
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_rmsnorm_parity():
     """Test that batch-invariant and regular TE RMSNorm produce same forward/backward results."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
@@ -590,9 +581,10 @@ def test_te_rmsnorm_parity():
     Utils.destroy_model_parallel()
 
 
-@pytest.mark.usefixtures("_disable_tf32")
 def test_te_layernorm_linear_parity():
     """Test that batch-invariant and regular fused LayerNorm+Linear produce same results."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     Utils.initialize_model_parallel(1, 1)
     model_parallel_cuda_manual_seed(123)
 
