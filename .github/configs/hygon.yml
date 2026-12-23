@@ -420,6 +420,16 @@ test_matrix:
       - tests/unit_tests/transformer/test_thd_correctness.py
       - tests/unit_tests/transformer/test_transformer_block_custom_pgs.py
       # Specific failing nodes in transformer/ while keeping passing tests active.
+      # BW1000 lacks fast_hadamard_transform for DSv4 compression ratio 4
+      # (CI run 50986526091). Restore when the DTK image includes the extension.
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[512-True-True-4-flash-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[512-True-True-4-pro-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[4096-False-False-4-flash-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[4096-False-False-4-pro-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[4096-False-True-4-flash-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[4096-False-True-4-pro-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[4096-True-False-4-flash-unfused]
+      - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_native_parity.py::TestDSv4HybridNativeParity::test_attention_matches_native_reference[4096-True-False-4-pro-unfused]
       - tests/unit_tests/transformer/test_attention_packed_seq.py::TestParallelAttentionWithPackedPaddedSequence::test_gpu_forward
       - tests/unit_tests/transformer/test_cuda_graphs.py::TestInlineCaptureManager::test_cache_key_routing
       - tests/unit_tests/transformer/test_cuda_graphs.py::TestInlineCaptureManager::test_eager_bypass
@@ -443,6 +453,24 @@ test_matrix:
       - tests/unit_tests/transformer/test_te_layers_batch_invariant.py::test_bik_te_general_gemm_numerical_parity[dtype0]
       - tests/unit_tests/transformer/test_transformer_block.py::TestParallelTransformerBlock::test_gpu_forward_full_checkpoint_fp8
       - tests/unit_tests/transformer/test_transformer_block.py::TestParallelTransformerBlock::test_gpu_forward_selective_checkpoint_fp8
+      # CI run 50986526091: TE-FL exposes the Python wrappers but lacks
+      # fused_moe_aux_loss_fwd for the fused GPU normalization cases.
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-False-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-False-True-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-True-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-True-True-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-False-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-False-True-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-True-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-True-True-True-cuda]
+      # The fused router also needs fused_topk_with_score_function_fwd.
+      # Restore these cases when the backend provides both operators.
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[False-True-aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[False-True-seq_aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[False-True-global_aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[True-True-aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[True-True-seq_aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[True-True-global_aux_loss]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestPaddingMaskAuxLoss::test_padding_mask_with_z_loss[1-1-8]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestPaddingMaskAuxLoss::test_padding_mask_with_z_loss[2-1-4]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestPaddingMaskAuxLoss::test_padding_mask_with_z_loss[8-1-1]
