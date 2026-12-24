@@ -491,6 +491,11 @@ class TransformerConfig(ModelParallelConfig):
     gdn_gated_output_norm_fusion: bool = False
     """Fuse GatedDeltaNet output RMSNorm and SiLU gating with a Triton kernel."""
 
+    gdn_packed_cuda_conv1d: bool = False
+    """Use FLA's CUDA convolution backend for packed GDN inputs. Requires causal-conv1d
+    with seq_idx support, a convolution width of 2 to 4 and 8-aligned local channels.
+    Dense inputs retain FLA's default backend."""
+
     linear_conv_kernel_dim: Optional[int] = 4
     """Conv kernel dimension for the gated delta net."""
 

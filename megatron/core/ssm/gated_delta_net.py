@@ -430,6 +430,20 @@ class GatedDeltaNet(MegatronModule):
             qkv = qkv.transpose(1, 2)  # b, d, s -> b, s, d
         else:
             assert self.activation in ["silu", "swish"]
+            # Keep the default call compatible with FLA versions without backend selection.
+            # For packed inputs FLA derives CUDA sequence IDs from the THD boundaries.
+            conv_kwargs = {}
+            if self.config.gdn_packed_cuda_conv1d and cu_seqlens_q is not None:
+                if not qkv.is_cuda or not 2 <= self.conv_kernel_dim <= 4 or qkv.size(-1) % 8:
+                    raise ValueError(
+                        "Packed GDN CUDA convolution requires CUDA, width 2-4 and "
+                        "a local channel count divisible by 8."
+                    )
+                # The fused projection can leave an unaligned stride after splitting out QKV.
+                # The channel-last CUDA path checks both batch and time strides, even for B=1.
+                if qkv.stride(-1) != 1 or qkv.stride(0) % 8 or qkv.stride(1) % 8:
+                    qkv = qkv.clone(memory_format=torch.contiguous_format)
+                conv_kwargs["backend"] = "cuda"
             qkv, _ = causal_conv1d(
                 x=qkv,  # FLA conv1d accepts [b, s, d] format input
                 weight=conv1d_weight.squeeze(1),  # d, 1, w -> d, w
@@ -438,6 +452,7 @@ class GatedDeltaNet(MegatronModule):
                 initial_state=None,
                 output_final_state=False,
                 cu_seqlens=cu_seqlens_q,
+                **conv_kwargs,
             )
         nvtx_range_pop(suffix="conv1d")
 
