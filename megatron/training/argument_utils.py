@@ -281,6 +281,14 @@ def core_transformer_config_from_args(args, config_class=None):
         load_quantization_recipe,
     )
 
+    if getattr(args, 'gqa_kv_only', False):
+        if getattr(args, 'ckpt_format', 'torch_dist') not in ('torch', 'torch_dist'):
+            raise ValueError('gqa_kv_only supports torch and torch_dist checkpoints.')
+        if getattr(args, 'use_torch_fsdp2', False) or getattr(args, 'use_megatron_fsdp', False):
+            raise ValueError('gqa_kv_only requires complete TP weight shards without FSDP.')
+        if 'muon' in args.optimizer and args.muon_split_qkv:
+            raise ValueError('gqa_kv_only does not support Muon QKV splitting.')
+
     # Config class.
     config_class = config_class or TransformerConfig
 
