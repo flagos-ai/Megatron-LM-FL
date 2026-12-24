@@ -221,6 +221,30 @@ def test_hybrid_ep_dispatch_forward_initializes_buffer_lazily_and_permutes(hybri
     assert result[4] is buffer.handle
 
 
+def test_hybrid_ep_dispatch_reserves_capacity_across_packs(hybridep_buffer):
+    group = _RecordingGroup(2)
+
+    def dispatch(rows):
+        x = torch.randn(rows, 8, requires_grad=True)
+        routing = torch.ones(rows, 2, dtype=torch.bool)
+        probs = torch.rand(rows, 2, requires_grad=True)
+        hidden, scores, *_ = fused_a2a.HybridEPDispatch.apply(
+            x, routing, probs, group, 2, None, None, None, None, False, None, None, 108, 16
+        )
+        (hidden.sum() + scores.sum()).backward()
+        assert x.grad.shape == x.shape
+        assert probs.grad.shape == probs.shape
+
+    dispatch(4)
+    buffer = fused_a2a._hybrid_ep_buffer
+    assert buffer.init_kwargs["max_num_of_tokens_per_rank"] == 16
+    dispatch(16)
+    assert fused_a2a._hybrid_ep_buffer is buffer
+    with pytest.raises(ValueError, match="exceeding the configured maximum"):
+        dispatch(17)
+    assert len(buffer.dispatch_calls) == 2
+
+
 def test_hybrid_ep_dispatch_forward_passes_fused_flag_when_supported(hybridep_buffer):
     hidden, routing_map, probs = _routing_inputs()
 

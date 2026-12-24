@@ -1016,6 +1016,17 @@ class TransformerConfig(ModelParallelConfig):
     moe_permute_fusion_into_hybridep: bool = False
     """Fuse token rearrangement ops during token dispatching for HybridEP."""
 
+    moe_hybridep_max_tokens_per_rank: Optional[int] = None
+    """Reserve HybridEP input rows per rank independently of the first packed batch.
+    Set this to the maximum local token count after sequence and context partitioning."""
+
+    moe_hybridep_pad_uneven_dispatch_inputs: bool = False
+    """Pad uneven HybridEP dispatch inputs to the group maximum before dispatch.
+    Enable when local HybridEP input token counts can differ across ranks, for example
+    with dynamically packed THD inputs. Leave disabled when dispatcher inputs are
+    already padded to equal token counts.
+    """
+
     moe_per_layer_logging: bool = False
     """Enable per-layer logging for MoE, currently supports auxiliary loss and z loss."""
 
@@ -1789,6 +1800,23 @@ class TransformerConfig(ModelParallelConfig):
                 )
         if self.moe_single_grouped_bias and not self.add_bias_linear:
             raise ValueError("moe_single_grouped_bias requires add_bias_linear=True.")
+
+        max_tokens = self.moe_hybridep_max_tokens_per_rank
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
+            raise ValueError("moe_hybridep_max_tokens_per_rank must be a positive integer.")
+        if self.moe_hybridep_pad_uneven_dispatch_inputs or max_tokens is not None:
+            if (
+                self.moe_token_dispatcher_type != "flex"
+                or self.moe_flex_dispatcher_backend != "hybridep"
+            ):
+                raise ValueError(
+                    "HybridEP input sizing requires the flex dispatcher with hybridep."
+                )
+        if self.moe_hybridep_pad_uneven_dispatch_inputs:
+            if self.moe_pad_expert_input_to_capacity or self.cuda_graph_impl != "none":
+                raise ValueError(
+                    "Uneven HybridEP inputs require eager dispatch without drop-and-pad."
+                )
 
         if self.moe_enable_deepep:
             if self.moe_token_dispatcher_type != "flex":
