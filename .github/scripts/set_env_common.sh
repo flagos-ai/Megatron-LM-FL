@@ -88,14 +88,28 @@ ci_ensure_curl() {
 }
 
 ci_install_yq() {
+  local status=0
   if command -v yq >/dev/null 2>&1; then
-    yq --version
-    return
+    echo "Using existing yq: $(command -v yq)"
+    if yq --version; then
+      return 0
+    else
+      status=$?
+      echo "::error::Existing yq failed to report its version (exit code $status)" >&2
+      return "$status"
+    fi
   fi
 
   if ! command -v wget >/dev/null 2>&1; then
-    apt-get update -qq
-    apt-get install -y --no-install-recommends wget
+    echo "Installing wget with apt-get"
+    if timeout --kill-after=10s 120s bash -c \
+      'apt-get update -qq && apt-get install -y --no-install-recommends wget'; then
+      echo "Installed wget with apt-get"
+    else
+      status=$?
+      echo "::error::Failed to install wget with apt-get (exit code $status)" >&2
+      return "$status"
+    fi
   fi
 
   local architecture
@@ -104,28 +118,69 @@ ci_install_yq() {
     aarch64|arm64) architecture=arm64 ;;
     *)
       echo "::error::Unsupported architecture for yq: $(uname -m)"
-      exit 1
+      return 1
       ;;
   esac
 
-  wget --tries=2 --timeout=60 -qO /usr/local/bin/yq \
-    "https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_${architecture}"
-  chmod 0755 /usr/local/bin/yq
-  yq --version
+  echo "Installing yq v4.45.1 for ${architecture}"
+  if timeout --kill-after=10s 180s \
+    wget --tries=2 --timeout=60 -qO /usr/local/bin/yq \
+      "https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_${architecture}"; then
+    if chmod 0755 /usr/local/bin/yq; then
+      echo "Installed yq v4.45.1 for ${architecture}"
+    else
+      status=$?
+      echo "::error::Failed to mark installed yq executable (exit code $status)" >&2
+      return "$status"
+    fi
+  else
+    status=$?
+    echo "::error::Failed to download yq v4.45.1 for ${architecture} (exit code $status)" >&2
+    return "$status"
+  fi
+
+  if yq --version; then
+    return 0
+  else
+    status=$?
+    echo "::error::Installed yq failed to report its version (exit code $status)" >&2
+    return "$status"
+  fi
 }
 
 ci_install_envsubst() {
+  local status=0
   if command -v envsubst >/dev/null 2>&1; then
-    return
+    echo "Using existing envsubst: $(command -v envsubst)"
+    return 0
   fi
 
-  if apt-get update -qq && apt-get install -y --no-install-recommends gettext-base; then
-    return
-  fi
-  if command -v conda >/dev/null 2>&1 && conda install -y -q gettext; then
-    return
+  echo "Installing envsubst with apt-get"
+  if timeout --kill-after=10s 120s bash -c \
+    'apt-get update -qq && apt-get install -y --no-install-recommends gettext-base'; then
+    echo "Installed envsubst with apt-get"
+    return 0
+  else
+    status=$?
+    echo "::warning::Failed to install gettext-base with apt-get (exit code $status); trying conda fallback" >&2
   fi
 
+  local conda_bin
+  if conda_bin=$(type -P conda 2>/dev/null); then
+    # conda may also be a shell function, which timeout cannot execute.
+    echo "Installing envsubst with conda"
+    if timeout --kill-after=10s 180s "$conda_bin" install -y -q gettext; then
+      echo "Installed envsubst with conda"
+      return 0
+    else
+      status=$?
+      echo "::warning::Failed to install gettext with conda (exit code $status); using Python fallback" >&2
+    fi
+  else
+    echo "conda executable is unavailable; using Python fallback"
+  fi
+
+  echo "Installing Python fallback for envsubst"
   cat > /usr/local/bin/envsubst <<'ENVEOF'
 #!/usr/bin/env python3
 import os
