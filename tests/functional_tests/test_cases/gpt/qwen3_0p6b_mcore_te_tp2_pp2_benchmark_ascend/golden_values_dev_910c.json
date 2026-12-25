@@ -26,7 +26,7 @@
         ],
         "threshold": {
           "type": "upper_bound",
-          "tolerance": 15.0
+          "tolerance": 0.1
         }
       },
       "throughput per GPU (TFLOP/s/GPU):": {
@@ -54,7 +54,7 @@
         ],
         "threshold": {
           "type": "lower_bound",
-          "tolerance": 0.94
+          "tolerance": 0.1
         }
       }
     }
