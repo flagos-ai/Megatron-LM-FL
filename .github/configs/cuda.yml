@@ -6,8 +6,8 @@ hardware_name: cuda
 display_name: 'CUDA Tests'
 setup_script: .github/scripts/set_env_cuda.sh
 
-# TransformerEngine-FL PR #167, CUDA 13.3 dev stage for A100.
-ci_image: harbor.baai.ac.cn/flagos-dev/transformer-engine-fl:v2.17.0-cuda-ci-202612090943@sha256:de16e8566d012b7e494c80c1de96d19ed9968f276332431fc3cf2303fcdacc00
+# TE-FL #167 with Apex 4db54036 CUDA extensions for gradient accumulation fusion.
+ci_image: harbor.baai.ac.cn/flagos-dev/megatron-lm-fl:te-fl-apex-dev-202612171804@sha256:742ea452e4ccceea9f049ad3ca0a095fd7eb92293a7bb46e88423bbe3e09be43
 
 # Runner labels for A100 node
 runner_labels:
@@ -68,13 +68,10 @@ test_matrix:
     ignored_tests:
     # TE-FL #167 image validation (2026-12-15, A100 run unit.OI8Mi1 on the
     # TE dev image, digest de16e856): precise ignores for the four red
-    # groups' failure families, 75 additional test IDs. The TE image ships no
-    # apex, which amplifies the apex-dependent GAF/LayerNorm/SP families;
-    # padded-THD/CP and MLA attention have no SM80 backend in the TE 2.17
-    # stack; FSDP mfsdp keeps its known process-group resolution failures;
-    # fusions keeps its numeric residual. Recovery: retest after a
-    # TE/attention-backend update or once apex is provided on the image;
-    # remove only the node IDs that pass the same setup.
+    # groups' failure families, 75 additional test IDs. The original image
+    # lacked Apex. Retest the GAF, LayerNorm and SP cases on the Apex image
+    # before removing their exclusions. The SM80 attention, FSDP process
+    # group and numerical failures need separate validation.
     # --- transformer: padded-THD/CP attention has no SM80 backend on the TE image (TE 2.17 stack; same family as the thd/packed entries below) ---
       - tests/unit_tests/transformer/test_attention.py::test_parallel_attention_correctness[False-False-1-False-4-False-True]
       - tests/unit_tests/transformer/test_attention.py::test_parallel_attention_correctness[False-False-1-False-4-True-True]
@@ -126,7 +123,7 @@ test_matrix:
       - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_dcp_checkpoint_save_and_load[mesh_dim_config1-te_transformer-optim-optim_grads_params]
       - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_dcp_checkpoint_save_and_load[mesh_dim_config1-transformer-no_shard-optim]
       - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_dcp_checkpoint_save_and_load[mesh_dim_config1-transformer-no_shard-optim_grads]
-    # --- transformer: MTP families (apex-dependent GAF/LN plus THD residuals; the TE image ships no apex) ---
+    # --- transformer: MTP families (Apex-dependent GAF/LN plus THD residuals) ---
       - tests/unit_tests/transformer/test_multi_token_prediction.py::TestMHCMTPIntegration::test_e2e_forward_backward[1]
       - tests/unit_tests/transformer/test_multi_token_prediction.py::TestMHCMTPIntegration::test_e2e_forward_backward[2]
       - tests/unit_tests/transformer/test_multi_token_prediction.py::TestMHCMTPIntegration::test_mtp_constructor_with_mhc[2]
@@ -139,7 +136,7 @@ test_matrix:
       - tests/unit_tests/transformer/test_multi_token_prediction.py::TestMultiTokenPrediction::test_sharded_state_dict[2-2]
       - tests/unit_tests/transformer/test_multi_token_prediction.py::TestMultiTokenPredictionLayer::test_constructor_local[2]
       - tests/unit_tests/transformer/test_multi_token_prediction.py::TestMultiTokenPredictionLayer::test_constructor_local[4]
-    # --- transformer moe: upcycling apex-GAF family (the TE image ships no apex) ---
+    # --- transformer moe: upcycling Apex-GAF family ---
       - tests/unit_tests/transformer/moe/test_upcycling.py::TestGPTModel::test_upcycling_Local[tp_ep0-1-False-False-False]
       - tests/unit_tests/transformer/moe/test_upcycling.py::TestGPTModel::test_upcycling_TE[tp_ep0-1-False-False-False]
       - tests/unit_tests/transformer/moe/test_upcycling.py::TestGPTModel::test_upcycling_TE[tp_ep1-2-False-False-False]
@@ -148,7 +145,7 @@ test_matrix:
       - tests/unit_tests/transformer/moe/test_upcycling.py::TestGPTModel::test_upcycling_TE[tp_ep4-2-True-False-False]
       - tests/unit_tests/transformer/moe/test_upcycling.py::TestGPTModel::test_upcycling_TE[tp_ep5-2-True-False-True]
       - tests/unit_tests/transformer/moe/test_upcycling.py::TestGPTModel::test_upcycling_TE[tp_ep6-2-True-True-False]
-    # --- dist_checkpointing: layer-wise optimizer apex chain (the TE image ships no apex) ---
+    # --- dist_checkpointing: layer-wise optimizer Apex chain ---
       - tests/unit_tests/dist_checkpointing/test_layer_wise_optimizer.py::TestLayerWiseOptimizer::test_layer_wise_optimizer_with_moe[2-1-2]
       - tests/unit_tests/dist_checkpointing/test_layer_wise_optimizer.py::TestLayerWiseOptimizer::test_layer_wise_optimizer_with_moe[2-1-4]
       - tests/unit_tests/dist_checkpointing/test_layer_wise_optimizer.py::TestLayerWiseOptimizer::test_layer_wise_optimizer_with_moe[2-2-2]
