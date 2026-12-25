@@ -187,7 +187,17 @@ class LanguageModule(MegatronModule):
         """
         # [b s] => [s b]
         labels = labels.transpose(0, 1).contiguous()
-        if self.config.cross_entropy_loss_fusion:
+        if self.config.chunked_cross_entropy:
+            if self.config.cross_entropy_loss_fusion:
+                raise ValueError(
+                    "chunked_cross_entropy cannot be combined with fused cross entropy"
+                )
+            if self.config.cross_entropy_chunk_size <= 0:
+                raise ValueError("cross_entropy_chunk_size must be positive")
+            loss = tensor_parallel.vocab_parallel_cross_entropy_chunked(
+                logits, labels, chunk_size=self.config.cross_entropy_chunk_size
+            )
+        elif self.config.cross_entropy_loss_fusion:
             if self.config.cross_entropy_fusion_impl == 'te':
                 if te_parallel_cross_entropy is not None:
                     labels = torch.as_strided(labels, labels.size(), (labels.size()[1], 1))
