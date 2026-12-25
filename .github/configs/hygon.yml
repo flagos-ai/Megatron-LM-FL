@@ -479,6 +479,18 @@ test_matrix:
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestRouterAuxLoss::test_aux_loss_fusion_equivalence[global_aux_loss]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestRouterAuxLoss::test_seq_aux_loss[8-1-1]
       - tests/unit_tests/transformer/moe/test_grouped_mlp.py::TestTEGroupedMLP::test_gpu_fused_path_loss_decreases
+      # CI run 51358467156: FlagGems te_general_grouped_gemm Triton kernel
+      # exceeds BW1000 shared-memory limit (Required 98304, limit 65536),
+      # raising OutOfResources on 3 of 8 ranks. Reproduced in the CI container
+      # with both TE_FL_PREFER=flagos and reference. Restore when FlagGems
+      # reduces the kernel tile/stage footprint or the DTK image raises the limit.
+      - tests/unit_tests/transformer/moe/test_grouped_mlp.py::TestTEGroupedMLP::test_gpu_forward_backward
+      # CI run 51358467156: intermittent hang in the tp=1 ep=2 grouped_gemm=True
+      # case - ranks stuck in synchronize/barrier until the RCCL watchdog
+      # aborts, then SIGABRT. Passes in container single-file runs and in the
+      # preceding run 51212672524 with identical code; treat as platform flake
+      # and quarantine until the BW1000 grouped_gemm collective is stable.
+      - tests/unit_tests/transformer/moe/test_moe_layer_discrepancy.py::TestMoELayerDispatcherDiscrepancy::test_moe_layer_ag_dispatcher_discrepancy[1-2-True-8]
       - tests/unit_tests/transformer/moe/test_latent_moe_layer.py::TestLatentMoELayer::test_latent_moe_layer[8-True-True-4-allgather]
       - tests/unit_tests/transformer/moe/test_latent_moe_layer.py::TestLatentMoELayer::test_latent_moe_layer[8-True-True-4-alltoall]
       - tests/unit_tests/transformer/moe/test_latent_moe_layer.py::TestLatentMoELayer::test_latent_moe_layer[16-True-True-4-allgather]

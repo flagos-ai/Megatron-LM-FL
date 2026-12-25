@@ -23,13 +23,13 @@ install_cuda_git_dependency() {
   local repo="$1" ref="$2"
   shift 2
   local attempt download_root
+  # Do not set http.proxy here: an empty value (NVRX_GIT_PROXY is unset in
+  # CI) overrides the HTTPS_PROXY/HTTP_PROXY the runner exports. Let git use
+  # the proxy from the environment.
   local -a git_args=(-c http.version=HTTP/1.1)
   if ! command -v timeout >/dev/null 2>&1; then
     echo "::error::GNU timeout is required to download $repo" >&2
     return 1
-  fi
-  if [ "$repo" = NVIDIA/nvidia-resiliency-ext ]; then
-    git_args+=(-c "http.proxy=${NVRX_GIT_PROXY:-}")
   fi
 
   for attempt in 1 2 3; do
