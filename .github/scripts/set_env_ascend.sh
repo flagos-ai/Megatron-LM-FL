@@ -71,6 +71,8 @@ UVEOF
   chmod 0755 "$shim_dir/uv"
 
   export PATH="$shim_dir:$PATH"
+  # Keep uv on the validated Ascend environment.
+  ci_export_env UV_PROJECT_ENVIRONMENT "${VIRTUAL_ENV:-/flagos}"
   if [ -n "${GITHUB_PATH:-}" ]; then
     printf '%s\n' "$shim_dir" >> "$GITHUB_PATH"
   fi
