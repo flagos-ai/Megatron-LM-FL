@@ -2,6 +2,7 @@ import configparser
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -668,6 +669,57 @@ class UnitGroupTests(unittest.TestCase):
 
 
 class UnitWorkflowTests(unittest.TestCase):
+    def test_shared_dependencies_respect_python_requirements(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/unit_tests_common.yml").read_text())
+        steps = {s["name"]: s for s in workflow["jobs"]["unit_test"]["steps"]}
+        shared = steps["Install shared unit test dependencies"]
+        runtime = steps["Install configured runtime packages"]
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / ".github/scripts"
+            scripts.mkdir(parents=True)
+            helper = ".github/scripts/set_env_common.sh"
+            (Path(tmp) / helper).write_bytes((ROOT / helper).read_bytes().replace(b"\r\n", b"\n"))
+            # Capture pip arguments without installing anything or importing MSC.
+            probe = """
+probe_python() {
+    case "$1" in
+        -) "$TEST_PYTHON" "$@" | tr -d '\\r' ;;
+        -m) printf 'pip args: %s\\n' "$*" ;;
+        -c) return 0 ;;
+    esac
+}
+"""
+            env = {
+                **os.environ,
+                "GITHUB_WORKSPACE": Path(tmp).as_posix(),
+                "TEST_PYTHON": Path(sys.executable).as_posix(),
+                "CI_PYTHON_BIN": "probe_python",
+                "CI_RUNTIME_PIP_PACKAGES_JSON": shared["env"]["CI_RUNTIME_PIP_PACKAGES_JSON"],
+                "CI_RUNTIME_PIP_INSTALL_ARGS_JSON": json.dumps(
+                    ["--ignore-requires-python", "--break-system-packages"]
+                ),
+            }
+            self.assertEqual(shared["env"]["CI_PLATFORM"], "${{ inputs.platform }}")
+            for platform, step, expect_override in (
+                ("hygon", shared, False),
+                ("hygon", runtime, True),
+                ("kunlunxin", shared, False),
+                ("kunlunxin", runtime, True),
+                ("musa", shared, True),
+            ):
+                with self.subTest(platform=platform, step=step["name"]):
+                    result = subprocess.run(
+                        [shutil.which("bash") or "bash", "-c", probe + step["run"]],
+                        env={**env, "CI_PLATFORM": platform},
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = next(s for s in result.stdout.splitlines() if s.startswith("pip args:"))
+                    self.assertIn("--break-system-packages", args)
+                    self.assertEqual("--ignore-requires-python" in args, expect_override)
+
     def test_all_configured_platforms_use_shared_group_runner(self):
         common = yaml.safe_load((ROOT / ".github/workflows/all_tests_common.yml").read_text())
         pipeline = yaml.safe_load((ROOT / ".github/workflows/_platform_pipeline.yml").read_text())
