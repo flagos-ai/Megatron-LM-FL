@@ -141,8 +141,8 @@ test_matrix:
       # These tests verify CUDA platform behavior when torch.cuda reports a
       # compatibility facade that doesn't match the native device type. On
       # Ascend NPU the mock setup conflicts with the real torch.npu runtime.
-      - tests/unit_tests/plugin/framework/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_rejects_compatibility_facade_with_native_device_type
-      - tests/unit_tests/plugin/framework/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_accepts_matching_native_device_type
+      - tests/unit_tests/plugin/framework/vendors/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_rejects_compatibility_facade_with_native_device_type
+      - tests/unit_tests/plugin/framework/vendors/test_platform.py::TestMockedVendorPlatforms::test_cuda_platform_accepts_matching_native_device_type
 
       ## 8. core — single-rank checkpoint fixture incompatible with multi-GPU
       # test_save_checkpoint[torch] uses initialize_model_parallel(1,1)
@@ -338,6 +338,10 @@ test_matrix:
       # transformer (enabled on 910C)
       # Ascend 910C fails in aclnnIsFinite with runtime error 507018.
       - tests/unit_tests/context_parallel/test_layout.py
+      # On 910C, all eight ranks reported different THD RoPE outputs and
+      # gradients during replay under side-stream GEMM contention.
+      # Reproduced with the upstream kernel in CI run 50758588514.
+      - tests/unit_tests/transformer/experimental_attention_variant/test_csa_fused_sparse_attention.py::test_contiguous_thd_rope_and_teacher_replay
       # Timeout (>180s) or full-file fail/error on 910C 8-rank runtime.
       - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_dsa.py
       - tests/unit_tests/transformer/experimental_attention_variant/test_dsv4_hybrid_attention.py
@@ -355,6 +359,9 @@ test_matrix:
       - tests/unit_tests/transformer/test_transformer_block.py
       - tests/unit_tests/transformer/test_transformer_block_custom_pgs.py
       # Specific failing nodes in transformer/ while keeping passing tests active.
+      # Intermittent NaNs on 910C in CI runs 50758588514 and 50986526091.
+      # Restore after the fused 3D YaRN path passes repeated runs on all ranks.
+      - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_csa.py::TestApplyRope::test_apply_rope[ratio_1-3d-yarn-fused]
       - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_csa.py::TestApplyRope::test_apply_rope[ratio_1-4d-yarn-fused]
       - tests/unit_tests/transformer/experimental_attention_variant/test_attention_variant_csa.py::TestApplyRope::test_apply_rope[ratio_4-4d-yarn-fused]
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_capacity_forward_backward[True-1-1]
@@ -371,6 +378,24 @@ test_matrix:
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_router_padding_for_fp8_forward_backward[True-True-1-8]
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_router_padding_for_fp8_forward_backward[True-True-4-2]
       - tests/unit_tests/transformer/moe/test_a2a_token_dispatcher.py::TestAlltoAllDispatcher::test_router_padding_for_fp8_forward_backward[True-True-8-1]
+      # CI run 50986526091: TE-FL exposes the Python wrappers but lacks
+      # fused_moe_aux_loss_fwd for the fused GPU normalization cases.
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-False-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-False-True-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-True-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[0-True-True-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-False-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-False-True-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-True-False-True-cuda]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_aux_loss_safe_normalization[3-True-True-True-cuda]
+      # The fused router also needs fused_topk_with_score_function_fwd.
+      # Restore these cases when the backend provides both operators.
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[False-True-aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[False-True-seq_aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[False-True-global_aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[True-True-aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[True-True-seq_aux_loss]
+      - tests/unit_tests/transformer/moe/test_aux_loss.py::test_empty_router_aux_loss_and_history[True-True-global_aux_loss]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestPaddingMaskAuxLoss::test_padding_mask_with_z_loss[1-1-8]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestPaddingMaskAuxLoss::test_padding_mask_with_z_loss[2-1-4]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestPaddingMaskAuxLoss::test_padding_mask_with_z_loss[2-2-2]

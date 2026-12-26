@@ -176,8 +176,9 @@ jobs:
       - name: Install shared unit test dependencies
         env:
           # Match uv.lock and retain Python 3.10 support in vendor images.
+          # Do not reuse the TE-FL install args: --ignore-requires-python lets
+          # pip pick transitive releases that dropped Python 3.10 (bracex 3.3).
           CI_RUNTIME_PIP_PACKAGES_JSON: '["multi-storage-client==0.51.0"]'
-          CI_RUNTIME_PIP_INSTALL_ARGS_JSON: ${{ inputs.te_fl_install_pip_args }}
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/.github/scripts/set_env_common.sh"

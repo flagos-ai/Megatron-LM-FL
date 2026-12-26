@@ -11,6 +11,23 @@ def workflow(name):
 
 
 class WheelCacheWorkflowTests(unittest.TestCase):
+    def test_submodules_are_fetched_only_on_cache_miss(self):
+        steps = workflow("prepare_te_fl.yml")["jobs"]["prepare"]["steps"]
+        restore = next(i for i, step in enumerate(steps) if step.get("id") == "cache")
+        for step in steps[:restore]:
+            self.assertNotIn("submodules", step.get("with", {}))
+        fetch = next(
+            i for i, step in enumerate(steps) if "git submodule update" in step.get("run", "")
+        )
+        build = next(
+            i for i, step in enumerate(steps) if "build_te_fl_native.sh" in step.get("run", "")
+        )
+        self.assertLess(restore, fetch)
+        self.assertLess(fetch, build)
+        self.assertEqual(steps[fetch]["if"], "steps.cache.outputs.cache-hit != 'true'")
+        self.assertEqual(steps[fetch]["working-directory"], "te-fl")
+        self.assertNotIn("continue-on-error", steps[fetch])
+
     def test_preparation_uses_cache_only_for_acceleration(self):
         prepare = workflow("prepare_te_fl.yml")
         self.assertEqual(set(prepare[True]["workflow_call"]["outputs"]), {"wheel_artifact"})

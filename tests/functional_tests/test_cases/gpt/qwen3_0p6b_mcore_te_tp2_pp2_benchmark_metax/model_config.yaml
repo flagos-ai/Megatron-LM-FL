@@ -6,6 +6,12 @@ ENV_VARS:
   CUDNN_BENCHMARK: "false"
   CUDNN_DETERMINISTIC: "true"
   BENCHMARK_TEST: 1
+  # FlagGems 5.3.0rc2 rejects the scenario argument on some ranks. Select
+  # the same MetaX GEMM implementation on every rank from the first step.
+  TE_FL_PER_OP: "${TE_FL_PER_OP};generic_gemm=impl:vendor.metax"
+  # Use TE's PyTorch FP32 softmax path for causal attention. The reference
+  # fused wrapper expands the mask and scans every row for fully masked inputs.
+  NVTE_MASKED_SOFTMAX_FUSION: "0"
 MODEL_ARGS:
   --num-layers: 4
   --hidden-size: 1024

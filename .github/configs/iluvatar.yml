@@ -137,8 +137,30 @@ test_matrix:
       - tests/unit_tests/test_optimizer_cpu_offloading.py::test_overlap_cpu_optimizer_d2h_h2d_sync_correctness[True-sgd-0-1]
       - tests/unit_tests/test_optimizer_cpu_offloading.py::test_overlap_cpu_optimizer_d2h_h2d_sync_correctness[True-sgd-0-10]
       # Captured distributed-resume-stacks: rank 0 register_mem_pool, others
-      # teardown barrier. Preserve the non-manual-registration parameters.
+      # teardown barrier.
       - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-True-True-True]
+      # BI-V150 jobs 155307737539 and 156509063442: both workers were killed
+      # by pytest-timeout at 420s in each run. Recheck these exact cases on
+      # the next CoreX build. Keep the other FSDP and BERT variants enabled.
+      # All eight ranks stall in assert_close after the double-buffer step.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-False-True-False]
+      # BI-V150 job 156839837647: the last remaining combination stalls the same
+      # way. The parametrize list is (8,False,True,False), (8,True,True,False),
+      # (8,True,True,True), so all three share fsdp_double_buffer=True and all
+      # three now stall; nccl_ub is not the discriminator. Every rank reports
+      # "NCCL WARN Cuda failure 1 'invalid argument'" before the stall. This
+      # entry completes the test, so no further combination can appear. Drop all
+      # three entries together once CoreX supports the double-buffer path.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mcore_fully_sharded_data_parallel.py::TestFullyShardedDataParallel::test_fsdp_user_buffer_registration[8-True-True-False]
+      # Fully parallel load stalls in broadcast and the following CPU copy.
+      - tests/unit_tests/dist_checkpointing/models/test_bert_model.py::TestBERTModelReconfiguration::test_parallel_reconfiguration_e2e[True-src_tp_pp5-dest_tp_pp5-src_layer_spec5-dst_layer_spec5]
+      # BI-V150 job 156839837647: killed by pytest-timeout at 420s, all ranks in
+      # assert_close. This is parametrize index 6, (2,4)->(4,2) with mixed
+      # local->te specs. use_fpsl alone does not predict it: indices 2 and 4 also
+      # set use_fpsl=True and completed in the same run. Indices 7-10 sit after
+      # this one and have never executed on BI-V150, because the timeout ends
+      # the group here; they may need their own entries once this one is skipped.
+      - tests/unit_tests/dist_checkpointing/models/test_gpt_model.py::TestGPTModelReconfiguration::test_parallel_reconfiguration_e2e[True-tp-dp-pp-tp-dp-pp-src_tp_pp6-dest_tp_pp6-True-get_gpt_layer_local_spec-get_gpt_layer_with_transformer_engine_spec]
       # Upstream test_local.py byte-compares pickle streams with filecmp.cmp. The
       # intervening load deepcopies param_groups, so the interned keys min_lr/lr/
       # weight_decay lose their pickle memo references and are re-emitted as
@@ -266,6 +288,23 @@ test_matrix:
       # It passed the preceding run, so retain this exact case as a visible
       # backend flake until the compiler issue is resolved.
       - tests/unit_tests/fusions/test_fused_mhc_kernels.py::TestTritonSinkhorn::test_fwd_bwd_vs_reference[8-4-4-20]
+      # CI run 51358467156: both workers hang in the 8-rank test body until the
+      # 420s per-test timeout; reproduced in the CI container. All eight ranks
+      # stall in loss.backward() -> _check_nan_in_grad (megatron_fsdp.py),
+      # same family as the FSDP double-buffer stalls quarantined above.
+      # Hand-off: Iluvatar CoreX; restore when the collective completes.
+      - tests/unit_tests/distributed/megatron_fsdp/test_mfsdp_fully_shard.py::TestMegatronFsdpFullyShard::test_fully_shard[common_args0-mesh_dim_config0-None-optim_grads-transformer]
+      # CI run 51358467156: hangs in load() -> exchange_by_distribution during
+      # fully-parallel load; killed by pytest-timeout at 420s. Reproduced in
+      # the CI container. The sibling parameters pass and stay enabled.
+      - tests/unit_tests/dist_checkpointing/models/test_moe_experts.py::TestExpertLayerReconfiguration::test_parallel_reconfiguration_e2e[True-tp-ep-dp-pp-tp-ep-dp-pp-sequential-True-src_tp_pp_ep_etp3-dest_tp_pp_ep_etp3-False]
+      # data group: test_preprocess_data_gpt hangs on fetching gpt2 files from
+      # huggingface.co (no HF_HUB_OFFLINE / HF cache in this image) until the
+      # 420s timeout. Same boundary other platforms quarantine; runners cannot
+      # rely on external Hugging Face access, and
+      # test_preprocess_data_gpt_optimal_workers uses the same GPT2BPETokenizer
+      # path.
+      - tests/unit_tests/data/test_preprocess_data.py
 
       # [group opt-out: transformer] Transformer unit tests currently run only on CUDA.
       # Category: group-level opt-out (directory-level ignore).

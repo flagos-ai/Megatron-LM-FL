@@ -40,7 +40,12 @@ SITEEOF
 }
 
 install_ascend_uv_system_python_shim() {
-  local shim_dir=/tmp/ascend-ci-bin
+  # The image sets BASH_ENV=/etc/bash_env.sh, and /etc/profile.d/vendor.sh
+  # overwrites PATH with a hardcoded list that does not include /tmp. A shim
+  # under /tmp is therefore dropped whenever a new bash starts, and `uv` falls
+  # back to the image binary. Put the shim in /usr/local/bin, which is in the
+  # hardcoded PATH and survives the BASH_ENV re-source.
+  local shim_dir=/usr/local/bin
   mkdir -p "$shim_dir"
 
   cat > "$shim_dir/uv" <<'UVEOF'
@@ -71,6 +76,8 @@ UVEOF
   chmod 0755 "$shim_dir/uv"
 
   export PATH="$shim_dir:$PATH"
+  # Keep uv on the validated Ascend environment.
+  ci_export_env UV_PROJECT_ENVIRONMENT "${VIRTUAL_ENV:-/flagos}"
   if [ -n "${GITHUB_PATH:-}" ]; then
     printf '%s\n' "$shim_dir" >> "$GITHUB_PATH"
   fi
@@ -211,7 +218,7 @@ case "$CI_TEST_SUITE" in
     ;;
   functional)
     validate_ascend_torch
-    ci_setup_functional_environment
+    ci_setup_functional_environment --ignore-requires-python
     ci_install_local_tokenizer_dependencies
     ci_validate_qwen_assets /home/gitlab-runner/data /home/gitlab-runner/tokenizers
     install_ascend_uv_system_python_shim

@@ -10,7 +10,13 @@ configure_iluvatar_runtime() {
   # -T fails on an existing real directory rather than creating a link inside it.
   mkdir -p /opt/data
   ln -sfnT /home/gitlab-runner/data /opt/data/datasets
-  ln -sfnT /home/gitlab-runner/tokenizers /opt/data/tokenizers
+  # Unit groups reuse the private fixtures staged once during unit setup.
+  if [[ "$CI_TEST_SUITE" == unit ]]; then
+    PYTHONPATH="$CI_PROJECT_ROOT:${PYTHONPATH:-}" \
+      "$CI_PYTHON_BIN" "$SCRIPT_DIR/prepare_unit_tokenizers.py" iluvatar
+  elif [[ "$CI_TEST_SUITE" != unit_group ]]; then
+    ln -sfnT /home/gitlab-runner/tokenizers /opt/data/tokenizers
+  fi
 
   # Keep FlagOS as the default and route IXTE-specific ops to the native backend.
   # Routing does not supply symbols missing from the installed IXTE extension.

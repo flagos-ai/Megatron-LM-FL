@@ -436,13 +436,14 @@ class UnitGroupTests(unittest.TestCase):
     def test_real_platform_hooks_keep_group_settings_local(self):
         script = self.root / "tests/test_utils/runners/run_ci_unit_tests.sh"
         script.write_text(
-            'printf "%s|%s|%s|%s\\n" "$CI_TEST_GROUP" "${MASTER_PORT:-}" '
-            '"${MCCL_P2P_DISABLE:-}" "${PYTHONPATH:-}" >> "$GITHUB_WORKSPACE/hooks"\n'
-            + self.evidence_command
+            'printf "%s|%s|%s|%s|%s|%s\\n" "$CI_TEST_GROUP" "${MASTER_PORT:-}" '
+            '"${MCCL_P2P_DISABLE:-}" "${PYTHONPATH:-}" "${HCCL_OP_EXPANSION_MODE:-}" '
+            '"${PYTEST_ADDOPTS:-}" >> "$GITHUB_WORKSPACE/hooks"\n' + self.evidence_command
         )
         for platform, groups in (
             ("musa", ["models", "core"]),
-            ("ascend", ["models", "core"]),
+            ("ascend", ["models", "transformer", "core"]),
+            ("hygon", ["transformer", "core"]),
             ("metax", ["data", "core"]),
         ):
             with self.subTest(platform=platform):
@@ -452,10 +453,20 @@ class UnitGroupTests(unittest.TestCase):
                     f'source "{ROOT}/.github/scripts/set_env_common.sh"',
                 ).replace("/tmp/megatron-ci-stubs", str(self.root / "stubs"))
                 (self.root / "setup.sh").write_text("python3() { :; }\n" + setup)
-                result = self.run_groups([{"name": name, "path": "tests/a"} for name in groups])
+                result = self.run_groups(
+                    [{"name": name, "path": "tests/a"} for name in groups],
+                    HCCL_OP_EXPANSION_MODE="AI_CPU",
+                    PYTEST_ADDOPTS="-q",
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                rows = (self.root / "hooks").read_text().splitlines()[-2:]
-                first, second = [row.split("|") for row in rows]
+                rows = (self.root / "hooks").read_text().splitlines()[-len(groups) :]
+                settings = [row.split("|") for row in rows]
+                first, second = settings[0], settings[-1]
+                if platform == "ascend":
+                    self.assertEqual([row[4] for row in settings], ["AI_CPU"] * len(groups))
+                if platform == "hygon":
+                    self.assertEqual(first[5], "-q -o faulthandler_timeout=180")
+                    self.assertEqual(second[5], "-q")
                 if platform in ("musa", "ascend"):
                     self.assertIn(str(self.root / "stubs"), first[3])
                     self.assertNotIn(str(self.root / "stubs"), second[3])
