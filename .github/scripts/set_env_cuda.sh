@@ -39,9 +39,86 @@ validate_cuda_capacity() {
   ci_validate_device_capacity "$device_count"
 }
 
+nvrx_proxy_configured() {
+  [[ -n "${NVRX_GIT_PROXY:-}" ]] ||
+    [[ -n "${HTTPS_PROXY:-}${HTTP_PROXY:-}${ALL_PROXY:-}${https_proxy:-}${http_proxy:-}${all_proxy:-}" ]]
+}
+
+# NVRX_GIT_PROXY is an explicit CI override. Pass it through the environment
+# instead of argv so proxy credentials never appear in logs or process lists.
+nvrx_clone_source() {
+  local destination="$1"
+  local proxy="${NVRX_GIT_PROXY:-}"
+  local -a clone_cmd=(
+    git -c http.version=HTTP/1.1 clone
+    --depth 1 --single-branch --branch v0.6.0-main
+    https://github.com/NVIDIA/nvidia-resiliency-ext.git "$destination"
+  )
+  if [[ -n "$proxy" ]]; then
+    HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" ALL_PROXY="$proxy" \
+    https_proxy="$proxy" http_proxy="$proxy" all_proxy="$proxy" \
+      timeout --kill-after=10s 120s "${clone_cmd[@]}"
+  else
+    timeout --kill-after=10s 120s "${clone_cmd[@]}"
+  fi
+}
+
+nvrx_clone_source_direct() {
+  local destination="$1"
+  (
+    unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy
+    timeout --kill-after=10s 120s \
+      git -c http.version=HTTP/1.1 -c http.proxy= clone \
+        --depth 1 --single-branch --branch v0.6.0-main \
+        https://github.com/NVIDIA/nvidia-resiliency-ext.git "$destination"
+  )
+}
+
+# Bounded fallback for networks where git-over-HTTPS cannot complete. The
+# archive is the same official v0.6.0-main tag; the bypass restores the exact
+# version poetry-dynamic-versioning derives from that tag (0.6.0) without .git.
+nvrx_download_source_archive() {
+  local destination="$1"
+  local proxy="${NVRX_GIT_PROXY:-}"
+  local url="https://github.com/NVIDIA/nvidia-resiliency-ext/archive/refs/tags/v0.6.0-main.tar.gz"
+  if command -v curl >/dev/null 2>&1; then
+    local -a curl_args=(
+      --fail --location --silent --show-error
+      --proto =https --proto-redir =https
+      --connect-timeout 20 --max-time 150
+      --output "$destination" "$url"
+    )
+    if [[ -n "$proxy" ]]; then
+      HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" ALL_PROXY="$proxy" \
+      https_proxy="$proxy" http_proxy="$proxy" all_proxy="$proxy" \
+        timeout --kill-after=10s 180s curl "${curl_args[@]}"
+    else
+      timeout --kill-after=10s 180s curl "${curl_args[@]}"
+    fi
+    return $?
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    local -a wget_args=(
+      --tries=1 --timeout=150 --quiet --output-document="$destination" "$url"
+    )
+    if [[ -n "$proxy" ]]; then
+      HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" ALL_PROXY="$proxy" \
+      https_proxy="$proxy" http_proxy="$proxy" all_proxy="$proxy" \
+        timeout --kill-after=10s 180s wget "${wget_args[@]}"
+    else
+      timeout --kill-after=10s 180s wget "${wget_args[@]}"
+    fi
+    return $?
+  fi
+  echo "::warning::curl and wget are unavailable for the NVRx source archive fallback" >&2
+  return 1
+}
+
 install_nvrx() {
   local attempt
   local download_root
+  # Test seam for isolating the optional image cache mount.
+  local cache_dir="${NVRX_CACHE_DIR:-/opt/nvrx-cache/nvidia-resiliency-ext}"
   # NVRx searches CUDA_PATH for cupti.h and the unversioned linker name.
   # The CUDA 13 wheels provide only libcupti.so.13. Keep the linker alias
   # private to this build and leave the image's CUDA installation intact.
@@ -74,7 +151,7 @@ install_nvrx() {
   fi
 
   # Prefer a mounted host cache; github access is flaky from the CI network.
-  if [ -d /opt/nvrx-cache/nvidia-resiliency-ext/.git ]; then
+  if [ -d "$cache_dir/.git" ]; then
     # poetry-dynamic-versioning writes pyproject.toml during metadata
     # generation, so the read-only cache must be copied before installing.
     # --no-deps: nvrx's logsage pin (numpy<=2.0.2) downgrades the image's
@@ -84,7 +161,7 @@ install_nvrx() {
     # mcp via functional setup), so skip logsage/langchain extras entirely.
     local cached=/tmp/nvrx-from-cache
     rm -rf "$cached"
-    cp -a /opt/nvrx-cache/nvidia-resiliency-ext "$cached"
+    cp -a "$cache_dir" "$cached"
     PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$cached" --no-cache-dir --no-deps
     return $?
   fi
@@ -94,20 +171,29 @@ install_nvrx() {
     return 1
   fi
 
+  # Respect the runner's proxy environment by default. NVRX_GIT_PROXY remains
+  # an explicit override; when any proxy is in effect, the last clone attempt
+  # retries directly before the bounded source-archive fallback.
+  local direct_final_attempt=false
+  if nvrx_proxy_configured; then
+    direct_final_attempt=true
+  fi
+
   for attempt in 1 2 3; do
     # A fresh directory prevents a partial clone from breaking subsequent attempts.
     download_root=$(mktemp -d /tmp/megatron-nvrx.XXXXXX)
-    echo "Downloading NVRx: attempt $attempt/3"
-
-    if timeout --kill-after=10s 300s \
-      git -c http.version=HTTP/1.1 -c http.proxy="${NVRX_GIT_PROXY:-}" clone \
-        --depth 1 \
-        --single-branch \
-        --branch v0.6.0-main \
-        https://github.com/NVIDIA/nvidia-resiliency-ext.git \
-        "$download_root/source"; then
-      PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$download_root/source" --no-cache-dir || return $?
-      return 0
+    if [ "$direct_final_attempt" = true ] && [ "$attempt" -eq 3 ]; then
+      echo "Downloading NVRx: attempt $attempt/3 (direct)"
+      if nvrx_clone_source_direct "$download_root/source"; then
+        PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$download_root/source" --no-cache-dir || return $?
+        return 0
+      fi
+    else
+      echo "Downloading NVRx: attempt $attempt/3"
+      if nvrx_clone_source "$download_root/source"; then
+        PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$download_root/source" --no-cache-dir || return $?
+        return 0
+      fi
     fi
 
     if [ "$attempt" -lt 3 ]; then
@@ -115,7 +201,20 @@ install_nvrx() {
     fi
   done
 
-  echo "::error::NVRx download failed after 3 attempts" >&2
+  download_root=$(mktemp -d /tmp/megatron-nvrx.XXXXXX)
+  echo "NVRx git clone failed; trying the bounded v0.6.0-main source archive fallback"
+  if nvrx_download_source_archive "$download_root/source.tar.gz"; then
+    mkdir -p "$download_root/source"
+    if tar -xzf "$download_root/source.tar.gz" -C "$download_root/source" --strip-components=1 \
+      && [ -f "$download_root/source/pyproject.toml" ]; then
+      POETRY_DYNAMIC_VERSIONING_BYPASS=0.6.0 \
+        PIP_BREAK_SYSTEM_PACKAGES=1 "${CI_PYTHON_BIN:-python3}" -m pip install -e "$download_root/source" --no-cache-dir || return $?
+      return 0
+    fi
+    echo "::warning::Downloaded NVRx source archive could not be extracted" >&2
+  fi
+
+  echo "::error::NVRx download failed after 3 clone attempts and source archive fallback" >&2
   return 1
 }
 
