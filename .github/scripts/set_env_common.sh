@@ -100,18 +100,6 @@ ci_install_yq() {
     fi
   fi
 
-  if ! command -v wget >/dev/null 2>&1; then
-    echo "Installing wget with apt-get"
-    if timeout --kill-after=10s 120s bash -c \
-      'apt-get update -qq && apt-get install -y --no-install-recommends wget'; then
-      echo "Installed wget with apt-get"
-    else
-      status=$?
-      echo "::error::Failed to install wget with apt-get (exit code $status)" >&2
-      return "$status"
-    fi
-  fi
-
   local architecture
   case "$(uname -m)" in
     x86_64|amd64) architecture=amd64 ;;
@@ -122,20 +110,34 @@ ci_install_yq() {
       ;;
   esac
 
-  echo "Installing yq v4.45.1 for ${architecture}"
-  if timeout --kill-after=10s 180s \
-    wget --tries=2 --timeout=60 -qO /usr/local/bin/yq \
-      "https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_${architecture}"; then
-    if chmod 0755 /usr/local/bin/yq; then
-      echo "Installed yq v4.45.1 for ${architecture}"
-    else
-      status=$?
-      echo "::error::Failed to mark installed yq executable (exit code $status)" >&2
-      return "$status"
-    fi
+  # Avoid relying on apt mirrors to bootstrap a downloader on Ascend.
+  local -a download
+  if command -v wget >/dev/null 2>&1; then
+    download=(wget --tries=2 --timeout=60 -qO -)
+  elif command -v curl >/dev/null 2>&1; then
+    download=(curl -fsSL --retry 1 --connect-timeout 30 --max-time 80)
+  else
+    download=("${CI_PYTHON_BIN:-python3}" -c '
+import shutil
+import sys
+import urllib.request
+
+with urllib.request.urlopen(sys.argv[1], timeout=60) as response:
+    shutil.copyfileobj(response, sys.stdout.buffer)
+')
+  fi
+
+  local url="https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_${architecture}"
+  local tmp
+  tmp=$(mktemp) || return 1
+  echo "Installing yq v4.45.1 for ${architecture} with ${download[0]}"
+  if timeout --kill-after=10s 180s "${download[@]}" "$url" > "$tmp" &&
+    test -s "$tmp" && install -m 0755 "$tmp" /usr/local/bin/yq; then
+    rm -f "$tmp"
   else
     status=$?
-    echo "::error::Failed to download yq v4.45.1 for ${architecture} (exit code $status)" >&2
+    rm -f "$tmp"
+    echo "::error::Failed to install yq v4.45.1 for ${architecture} (exit code $status)" >&2
     return "$status"
   fi
 
