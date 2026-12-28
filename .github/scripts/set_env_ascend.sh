@@ -64,11 +64,11 @@ fi
 
 if [ "${1:-}" = "python" ]; then
   shift
-  exec python3 "$@"
+  exec "$CI_PYTHON_BIN" "$@"
 fi
 if [ "${1:-}" = "pytest" ]; then
   shift
-  exec python3 -m pytest "$@"
+  exec "$CI_PYTHON_BIN" -m pytest "$@"
 fi
 
 exec "$@"
@@ -95,8 +95,8 @@ install_ascend_functional_dependencies() {
 
   # The image already contains TensorBoard's runtime dependencies. Installing
   # only the frontend package avoids changing torch, protobuf, or numpy.
-  python3 -m pip install "tensorboard==2.17.1" --no-deps "${pip_index_args[@]}"
-  python3 -c \
+  "$CI_PYTHON_BIN" -m pip install "tensorboard==2.17.1" --no-deps "${pip_index_args[@]}"
+  "$CI_PYTHON_BIN" -c \
     "import numpy, pytest; from torch.utils.tensorboard import SummaryWriter; print('Ascend functional dependencies validated')"
 }
 
@@ -221,9 +221,10 @@ case "$CI_TEST_SUITE" in
     ci_setup_functional_environment --ignore-requires-python
     ci_install_local_tokenizer_dependencies
     ci_validate_qwen_assets /home/gitlab-runner/data /home/gitlab-runner/tokenizers
-    install_ascend_uv_system_python_shim
     install_ascend_functional_dependencies
     configure_ascend_runtime
+    # Prepend /usr/local/bin only after validating the active Python environment.
+    install_ascend_uv_system_python_shim
     ;;
   build)
     setup_build_environment
