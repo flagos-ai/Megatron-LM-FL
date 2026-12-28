@@ -141,6 +141,35 @@ class TestGatedDeltaNet:
             output.dtype == hidden_states.dtype
         ), f"Output dtype {output.dtype=} mismatch with {hidden_states.dtype=}"
 
+    def test_packed_cuda_conv1d(self):
+        if self.cp_size != 1 or self.sp_size != 1:
+            pytest.skip("Use local packed sequences for the convolution comparison.")
+        pytest.importorskip("causal_conv1d")
+        gdn = self.gdn
+        assert not gdn.config.gdn_packed_cuda_conv1d
+        packed = make_test_packed_seq_params(cu_seqlens=[0, 17, 49, 128])
+        x = torch.randn(
+            128, 1, gdn.config.hidden_size, device="cuda", dtype=torch.bfloat16, requires_grad=True
+        )
+        dy = torch.randn_like(x)
+        params = (x, gdn.conv1d.weight)
+        ref, _ = gdn(x, None, packed_seq_params=packed)
+        ref_grads = torch.autograd.grad(ref, params, dy)
+
+        gdn.config.gdn_packed_cuda_conv1d = True
+        with mock.patch(
+            "megatron.core.ssm.gated_delta_net.causal_conv1d",
+            wraps=fla.modules.convolution.causal_conv1d,
+        ) as conv:
+            actual, _ = gdn(x, None, packed_seq_params=packed)
+            assert conv.call_args.kwargs["backend"] == "cuda"
+            assert torch.equal(conv.call_args.kwargs["cu_seqlens"], packed.cu_seqlens_q)
+            gdn(x, None)
+            assert "backend" not in conv.call_args.kwargs
+        grads = torch.autograd.grad(actual, params, dy)
+        for result, expected in zip((actual, *grads), (ref, *ref_grads)):
+            torch.testing.assert_close(result, expected, rtol=0.02, atol=0.02)
+
     def test_gated_output_norm_fusion(self):
         gdn = self.gdn
         assert not gdn.config.gdn_gated_output_norm_fusion
