@@ -473,17 +473,26 @@ class GatedDeltaNet(MegatronModule):
         nvtx_range_pop(suffix="g_and_beta")
 
         nvtx_range_push(suffix="gated_delta_rule")
-        core_attn_out, last_recurrent_state = self.gated_delta_rule(
-            query,
-            key,
-            value,
-            g=g,
-            beta=beta,
-            initial_state=None,
-            output_final_state=False,
-            use_qk_l2norm_in_kernel=False,
-            cu_seqlens=cu_seqlens_q,
-        )
+        if (
+            cu_seqlens_q is not None
+            and self.config.gdn_packed_cuda_conv1d
+            and os.environ.get("MEGATRON_DETERMINISTIC_USE_FLA", "0") == "1"
+        ):
+            from megatron.core.ssm.packed_gdn import packed_delta_rule
+
+            core_attn_out = packed_delta_rule(query, key, value, g, beta, cu_seqlens_q)
+        else:
+            core_attn_out, _ = self.gated_delta_rule(
+                query,
+                key,
+                value,
+                g=g,
+                beta=beta,
+                initial_state=None,
+                output_final_state=False,
+                use_qk_l2norm_in_kernel=False,
+                cu_seqlens=cu_seqlens_q,
+            )
         nvtx_range_pop(suffix="gated_delta_rule")
 
         # RMSNorm

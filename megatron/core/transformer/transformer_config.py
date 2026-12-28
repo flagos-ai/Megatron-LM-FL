@@ -494,7 +494,14 @@ class TransformerConfig(ModelParallelConfig):
     gdn_packed_cuda_conv1d: bool = False
     """Use FLA's CUDA convolution backend for packed GDN inputs. Requires causal-conv1d
     with seq_idx support, a convolution width of 2 to 4 and 8-aligned local channels.
-    Dense inputs retain FLA's default backend."""
+    Dense inputs retain FLA's default backend.
+
+    For packed CUDA GDN, setting MEGATRON_DETERMINISTIC_USE_FLA=1 also fixes
+    the 64-token triangular solve launch (tested with fla-core 0.4.2). This
+    works independently of deterministic_mode. Determinism of convolution
+    weight gradients and attention backward requires separate backend settings
+    such as CAUSAL_CONV1D_DETERMINISTIC=1 and NVTE_ALLOW_NONDETERMINISTIC_ALGO=0
+    before process startup, with compatible backend versions."""
 
     linear_conv_kernel_dim: Optional[int] = 4
     """Conv kernel dimension for the gated delta net."""
