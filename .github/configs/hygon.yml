@@ -479,6 +479,9 @@ test_matrix:
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestRouterAuxLoss::test_aux_loss_fusion_equivalence[global_aux_loss]
       - tests/unit_tests/transformer/moe/test_aux_loss.py::TestRouterAuxLoss::test_seq_aux_loss[8-1-1]
       - tests/unit_tests/transformer/moe/test_grouped_mlp.py::TestTEGroupedMLP::test_gpu_fused_path_loss_decreases
+      # BW1000 run 52208137534: te_general_grouped_gemm needs 96 KiB of shared
+      # memory per block. Restore when the kernel fits the 64 KiB device limit.
+      - tests/unit_tests/transformer/moe/test_moe_layer_discrepancy.py::TestMoELayerDispatcherDiscrepancy::test_moe_layer_ag_dispatcher_discrepancy[1-2-True-8]
       - tests/unit_tests/transformer/moe/test_latent_moe_layer.py::TestLatentMoELayer::test_latent_moe_layer[8-True-True-4-allgather]
       - tests/unit_tests/transformer/moe/test_latent_moe_layer.py::TestLatentMoELayer::test_latent_moe_layer[8-True-True-4-alltoall]
       - tests/unit_tests/transformer/moe/test_latent_moe_layer.py::TestLatentMoELayer::test_latent_moe_layer[16-True-True-4-allgather]
