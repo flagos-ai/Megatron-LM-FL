@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional, Protocol
@@ -452,7 +453,16 @@ class MoELayer(BaseMoELayer):
         This method uses the router to determine which experts to send each token to,
         producing routing probabilities and a mapping.
         """
-        probs, routing_map = apply_module(self.router)(hidden_states, padding_mask, input_ids)
+        if os.environ.get("MEGATRON_MOE_ASYNC_GLOBAL_AUX_LOSS", "0") == "1":
+            self.router._allow_async_global_aux = True
+            try:
+                probs, routing_map = apply_module(self.router)(
+                    hidden_states, padding_mask, input_ids
+                )
+            finally:
+                self.router._allow_async_global_aux = False
+        else:
+            probs, routing_map = apply_module(self.router)(hidden_states, padding_mask, input_ids)
         return probs, routing_map
 
     ######## FlagScale End ########
@@ -599,6 +609,10 @@ class MoELayer(BaseMoELayer):
             torch.cuda.current_stream().wait_stream(SharedExpertMLP.stream)
             output = output + self._latent_shared_expert_output
             self._latent_shared_expert_output = None
+        if os.environ.get("MEGATRON_MOE_ASYNC_GLOBAL_AUX_LOSS", "0") == "1" and hasattr(
+            self.router, "finish_pending_global_aux_loss"
+        ):
+            output = self.router.finish_pending_global_aux_loss(output)
         return output
 
     def router_and_preprocess(self, hidden_states: torch.Tensor):
