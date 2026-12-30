@@ -1,5 +1,6 @@
 # Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
 
+import os
 from typing import Tuple
 
 import torch
@@ -443,6 +444,18 @@ def vocab_parallel_cross_entropy_chunked(
         chunk=4096: ~4.4 GiB peak  (58% reduction)
         chunk=8192: ~5.4 GiB peak  (49% reduction)
     """
+    if os.environ.get("MEGATRON_SPLIT_VOCAB_CE", "1") == "1" and torch.distributed.is_initialized():
+        from megatron.core.fusions.split_vocab_ce import split_vocab_cross_entropy
+
+        return split_vocab_cross_entropy(
+            vocab_parallel_logits,
+            target,
+            chunk_size=chunk_size,
+            tp_group=get_tensor_model_parallel_group(),
+            enabled=True,
+            fallback=_VocabParallelCrossEntropyChunked.apply,
+            label_smoothing=label_smoothing,
+        )
     return _VocabParallelCrossEntropyChunked.apply(
         vocab_parallel_logits, target, label_smoothing, chunk_size
     )
