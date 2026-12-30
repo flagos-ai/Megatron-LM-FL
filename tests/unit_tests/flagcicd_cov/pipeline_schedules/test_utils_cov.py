@@ -122,6 +122,13 @@ def test_set_streams_uses_provided_comm_stream_when_unset(monkeypatch):
 
 
 def test_set_ideal_affinity_assigns_current_gpu_numa_cpus():
+    try:
+        import cuda.bindings.driver  # noqa: F401
+        import cuda.bindings.runtime  # noqa: F401
+    except Exception:
+        with pytest.raises(RuntimeError, match='cuda-python'):
+            pp_utils.set_ideal_affinity_for_current_gpu()
+        return
     assert pp_utils.set_ideal_affinity_for_current_gpu() is None
     cpus = os.sched_getaffinity(0)
     assert min(cpus) >= 0

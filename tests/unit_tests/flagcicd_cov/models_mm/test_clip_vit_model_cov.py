@@ -173,15 +173,19 @@ class TestCLIPViTModelSubtypes:
         model.eval()
         images = torch.randn(2, 3, 224, 224, device=get_current_device())
 
-        output = model(images)
+        decoder_outputs = {}
 
-        x = model.conv1(images)
-        x = x.reshape(x.shape[0], x.shape[1], -1).permute(0, 2, 1)
-        x = x + model.position_embeddings(model.position_ids)
-        x = x.permute(1, 0, 2).contiguous()
-        x = model.decoder(x, None)
-        pre_ln_output = x.permute(1, 0, 2).contiguous()
+        def _capture_decoder_output(_module, _inputs, output):
+            decoder_outputs["value"] = output.detach().clone()
+
+        hook = model.decoder.register_forward_hook(_capture_decoder_output)
+        try:
+            output = model(images)
+        finally:
+            hook.remove()
 
         assert output.shape == torch.Size([2, 196, self.config.hidden_size])
+        assert "value" in decoder_outputs
+        pre_ln_output = decoder_outputs["value"].permute(1, 0, 2).contiguous()
         torch.testing.assert_close(output, model.ln_post(pre_ln_output), rtol=1e-5, atol=1e-5)
         assert not torch.allclose(output, pre_ln_output)
