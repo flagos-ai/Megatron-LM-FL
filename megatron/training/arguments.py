@@ -54,6 +54,20 @@ from megatron.training.utils import (
 )
 
 
+
+_FL_ATTENTION_MODULE_ALIASES = {
+    'attention': 'Attention',
+    'flashattention': 'Attention',
+    'fusedattention': 'Attention',
+    'unfusedattention': 'Attention',
+}
+
+
+def _normalize_fl_offload_module(module):
+    """Keep the FL module list independent of the selected attention backend."""
+    return _FL_ATTENTION_MODULE_ALIASES.get(str(module).lower(), module)
+
+
 def add_megatron_arguments(parser: argparse.ArgumentParser):
     """"Add Megatron-LM arguments to the given parser."""
 
@@ -151,6 +165,12 @@ def parse_args(extra_args_provider=None, ignore_unknown_args=False):
 
         args = load_yaml(args.yaml_cfg)
 
+    args.fl_offload_modules = list(
+        dict.fromkeys(
+            _normalize_fl_offload_module(module)
+            for module in (getattr(args, 'fl_offload_modules', []) or [])
+        )
+    )
 
     # Args from environment
     args.rank = int(os.getenv('RANK', '0'))
@@ -2615,6 +2635,38 @@ def _add_training_args(parser):
                        dest='deprecated_use_mcore_models',
                        help='DEPRECATED. Use the implementation from megatron core.'
                        'Now ignored and mcore models are the default.')
+
+    group.add_argument('--profile-dir', type=str, default='.',
+                       help='Directory in which PyTorch Chrome traces are written.')
+
+    # Keep the direct FL offload namespace separate from Megatron's existing
+    # fine-grained activation-offload arguments.
+    group.add_argument('--fl-patch-te', action='store_true', default=False)
+    group.add_argument(
+        '--fl-offload-modules',
+        nargs='*',
+        type=_normalize_fl_offload_module,
+        default=[],
+        help=(
+            'FL activation capture modules. Use Attention for flash, fused, or '
+            'unfused attention; legacy backend-specific names are normalized '
+            'to Attention.'
+        ),
+    )
+    group.add_argument('--fl-activation-offload-ratio', nargs='+', type=float, default=0.0)
+    group.add_argument('--fl-activation-offload-threshold', type=int, default=None)
+    group.add_argument('--fl-activation-offload-stages', type=int, default=1)
+    group.add_argument(
+        '--fl-activation-offload-stages-assignment', nargs='+', type=int, default=None,
+        help='Map schedule insertion points to transfer stages; -1 skips an insertion point.'
+    )
+    group.add_argument('--fl-per-batch-offload-size', type=int, default=0)
+    group.add_argument('--fl-min-offloaded-tensor-size', type=int, default=1024 * 1024)
+    group.add_argument('--fl-use-comm-stream', action='store_true', default=False)
+    group.add_argument('--fl-measure-training-memory', action='store_true', default=False)
+    group.add_argument('--fl-saved-tensor-profile', action='store_true', default=False)
+    group.add_argument('--fl-saved-tensor-profile-scopes', nargs='*', type=str, default=[])
+    group.add_argument('--fl-saved-tensor-profile-max-reports', type=int, default=1)
 
     return parser
 
