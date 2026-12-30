@@ -194,9 +194,7 @@ def test_hybrid_ep_manager_passes_drop_and_pad_check_with_capacity_factor(single
         )
 
 
-def test_deepep_manager_raises_import_error_when_deepep_missing(
-    single_rank_groups, monkeypatch
-):
+def test_deepep_manager_raises_import_error_when_deepep_missing(single_rank_groups, monkeypatch):
     # Some platform runtimes bundle optional DeepEP kernels. Hide the symbol so the
     # missing-dependency branch is exercised consistently on every environment.
     monkeypatch.setattr(token_dispatcher, "fused_dispatch", None)

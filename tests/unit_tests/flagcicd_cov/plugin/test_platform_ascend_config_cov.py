@@ -8,9 +8,7 @@ import torch.nn.functional as F
 from megatron.core.enums import Fp4Recipe, Fp8Recipe
 from megatron.core.fusions.fused_bias_geglu import quick_gelu
 from megatron.core.transformer.enums import AttnBackend, CudaGraphScope
-from megatron.core.transformer.pipeline_parallel_layer_layout import (
-    PipelineParallelLayerLayout,
-)
+from megatron.core.transformer.pipeline_parallel_layer_layout import PipelineParallelLayerLayout
 from megatron.plugin.Ascend.transformer.transformer_config import NPUTransformerConfig
 
 
@@ -71,7 +69,9 @@ def test_attention_heads_must_divide_tensor_parallel_size():
 
 def test_query_groups_must_be_compatible_with_tensor_parallel_size():
     with pytest.raises(ValueError, match="num_query_groups"):
-        _cfg(hidden_size=48, num_attention_heads=6, tensor_model_parallel_size=3, num_query_groups=2)
+        _cfg(
+            hidden_size=48, num_attention_heads=6, tensor_model_parallel_size=3, num_query_groups=2
+        )
 
 
 def test_gated_delta_net_validates_required_fields():
@@ -138,7 +138,11 @@ def test_dsv4_hybrid_variant_validation():
     assert config.csa_compress_ratios == [4, 0]
 
     with pytest.raises(AssertionError, match="csa_compress_ratios must be"):
-        _cfg(experimental_attention_variant='dsv4_hybrid', multi_latent_attention=True, dsa_kernel_backend='none')
+        _cfg(
+            experimental_attention_variant='dsv4_hybrid',
+            multi_latent_attention=True,
+            dsa_kernel_backend='none',
+        )
     with pytest.raises(AssertionError, match="csa_compress_ratios length"):
         _cfg(**dict(valid, csa_compress_ratios=[4]))
     with pytest.raises(AssertionError, match="must be 0, 4, or 128"):
@@ -211,7 +215,6 @@ def test_inference_optimized_moe_constraints():
         _cfg(inference_grouped_gemm_backend='bogus', **base)
 
 
-
 def test_num_moe_experts_and_ffn_hidden_size_validation():
     with pytest.raises(ValueError, match="num_moe_experts must be non-negative"):
         _cfg(num_moe_experts=0)
@@ -265,8 +268,7 @@ def test_moe_router_load_balancing_and_capacity_validation():
     with pytest.raises(AssertionError, match="moe_aux_loss_coeff must be a list"):
         _cfg(moe_router_load_balancing_type=['aux_loss', 'aux_loss'])
     config = _cfg(
-        moe_router_load_balancing_type=['aux_loss', 'aux_loss'],
-        moe_aux_loss_coeff=[0.1, 0.2],
+        moe_router_load_balancing_type=['aux_loss', 'aux_loss'], moe_aux_loss_coeff=[0.1, 0.2]
     )
     assert config.moe_aux_loss_coeff == [0.1, 0.2]
     config = _cfg(moe_expert_capacity_factor=-1.0)
@@ -392,18 +394,14 @@ def test_hyper_connection_and_offload_validation():
     with pytest.raises(ValueError, match="attn_proj cannot be set"):
         _cfg(fine_grained_activation_offloading=True, offload_modules=['attn_proj'])
     config = _cfg(
-        fine_grained_activation_offloading=True,
-        offload_modules=['core_attn', 'attn_proj'],
+        fine_grained_activation_offloading=True, offload_modules=['core_attn', 'attn_proj']
     )
     assert config.offload_modules == ['core_attn', 'attn_proj']
 
 
 def test_pipeline_split_and_layout_validation():
     with pytest.raises(ValueError, match="cannot beset at the same time"):
-        _cfg(
-            num_layers_in_first_pipeline_stage=1,
-            account_for_embedding_in_pipeline_split=True,
-        )
+        _cfg(num_layers_in_first_pipeline_stage=1, account_for_embedding_in_pipeline_split=True)
     with pytest.raises(ValueError, match="pipeline_model_parallel_layout cannot be set"):
         _cfg(pipeline_model_parallel_layout='E|t', num_layers_in_first_pipeline_stage=1)
     config = _cfg(
@@ -421,7 +419,9 @@ def test_pipeline_split_and_layout_validation():
 
 
 def test_uneven_pipeline_validation_errors():
-    with pytest.raises(ValueError, match="num_layers_in_first_pipeline_stage must be larger than 0"):
+    with pytest.raises(
+        ValueError, match="num_layers_in_first_pipeline_stage must be larger than 0"
+    ):
         _cfg(
             pipeline_model_parallel_size=2,
             pipeline_dtype=torch.float32,
@@ -480,11 +480,7 @@ def test_bias_activation_fusion_validation():
     with pytest.raises(ValueError, match="add_bias_linear must also be True"):
         _cfg(bias_activation_fusion=True, activation_func=F.gelu, add_bias_linear=False)
     with pytest.raises(ValueError, match="quick_gelu"):
-        _cfg(
-            bias_activation_fusion=True,
-            activation_func=quick_gelu,
-            gated_linear_unit=False,
-        )
+        _cfg(bias_activation_fusion=True, activation_func=quick_gelu, gated_linear_unit=False)
     with pytest.raises(ValueError, match="glu_linear_offset"):
         _cfg(
             bias_activation_fusion=True,
@@ -499,11 +495,7 @@ def test_bias_activation_fusion_validation():
             gated_linear_unit=True,
             use_te_activation_func=True,
         )
-    config = _cfg(
-        bias_activation_fusion=True,
-        activation_func=F.gelu,
-        add_bias_linear=True,
-    )
+    config = _cfg(bias_activation_fusion=True, activation_func=F.gelu, add_bias_linear=True)
     assert config.bias_activation_fusion is True
 
 
@@ -565,10 +557,7 @@ def test_moe_bias_and_router_validation():
         _cfg(num_moe_experts=2, add_bias_linear=True, expert_tensor_parallel_size=2)
     with pytest.raises(ValueError, match="Expert bias for aux-loss-free routing"):
         _cfg(moe_router_enable_expert_bias=True, moe_router_score_function='softmax')
-    config = _cfg(
-        moe_router_enable_expert_bias=True,
-        moe_router_score_function='sigmoid',
-    )
+    config = _cfg(moe_router_enable_expert_bias=True, moe_router_score_function='sigmoid')
     assert config.moe_router_enable_expert_bias is True
 
 
@@ -596,9 +585,7 @@ def test_moe_fp8_and_padding_validation():
             moe_token_dispatcher_type='allgather',
         )
     config = _cfg(
-        moe_router_padding_for_fp8=True,
-        fp8='hybrid',
-        moe_token_dispatcher_type='alltoall',
+        moe_router_padding_for_fp8=True, fp8='hybrid', moe_token_dispatcher_type='alltoall'
     )
     assert config.moe_router_padding_for_quantization is True
 
@@ -649,26 +636,27 @@ def test_cuda_graph_impl_and_scope_rules():
     with pytest.raises(ValueError, match="CUDA graphs not supported with CPU offloading"):
         _cfg(cuda_graph_impl='local', cpu_offloading=True, cpu_offloading_num_layers=1)
     config = _cfg(
-        cuda_graph_impl='local',
-        cuda_graph_scope=[CudaGraphScope.moe_router],
-        num_moe_experts=2,
+        cuda_graph_impl='local', cuda_graph_scope=[CudaGraphScope.moe_router], num_moe_experts=2
     )
     assert config.cuda_graph_scope == []
     assert [m.name for m in config.cuda_graph_modules] == ['moe_router', 'moe_preprocess']
     with pytest.raises(AssertionError, match="full_iteration"):
         _cfg(cuda_graph_impl='transformer_engine', cuda_graph_scope=[CudaGraphScope.full_iteration])
     with pytest.raises(AssertionError, match="must not contain both moe and moe_router"):
-        _cfg(cuda_graph_impl='local', cuda_graph_scope=[CudaGraphScope.moe, CudaGraphScope.moe_router])
+        _cfg(
+            cuda_graph_impl='local',
+            cuda_graph_scope=[CudaGraphScope.moe, CudaGraphScope.moe_router],
+        )
     config = _cfg(
-        cuda_graph_impl='local',
-        cuda_graph_scope=[CudaGraphScope.moe_preprocess],
-        num_moe_experts=2,
+        cuda_graph_impl='local', cuda_graph_scope=[CudaGraphScope.moe_preprocess], num_moe_experts=2
     )
     assert config.cuda_graph_impl == 'local'
 
 
 def test_cuda_graph_recompute_compatibility_and_moe_rules():
-    with pytest.raises(AssertionError, match="full recompute is only supported with full iteration"):
+    with pytest.raises(
+        AssertionError, match="full recompute is only supported with full iteration"
+    ):
         _cfg(
             cuda_graph_impl='local',
             cuda_graph_scope=[CudaGraphScope.attn],
@@ -734,12 +722,7 @@ def test_overlap_moe_expert_parallel_comm_validation():
     with pytest.raises(AssertionError, match="supported with alltoall/flex"):
         _cfg(**{**base, 'moe_token_dispatcher_type': 'allgather'})
     with pytest.raises(AssertionError, match="disable full recomputation"):
-        _cfg(
-            recompute_granularity='full',
-            recompute_method='block',
-            recompute_num_layers=1,
-            **base,
-        )
+        _cfg(recompute_granularity='full', recompute_method='block', recompute_num_layers=1, **base)
     with pytest.raises(AssertionError, match="only supported with bf16 or fp16"):
         _cfg(
             overlap_moe_expert_parallel_comm=True,
@@ -748,11 +731,7 @@ def test_overlap_moe_expert_parallel_comm_validation():
             moe_token_dispatcher_type='alltoall',
         )
     with pytest.raises(AssertionError, match="disable moe_shared_expert_overlap"):
-        _cfg(
-            moe_shared_expert_intermediate_size=64,
-            moe_shared_expert_overlap=True,
-            **base,
-        )
+        _cfg(moe_shared_expert_intermediate_size=64, moe_shared_expert_overlap=True, **base)
     config = _cfg(**base)
     assert config.overlap_moe_expert_parallel_comm is True
 
@@ -808,9 +787,7 @@ def test_no_rope_freq_validation_and_expansion():
 def test_inference_optimized_and_variant_post_checks():
     with pytest.raises(AssertionError):
         _cfg(
-            transformer_impl='inference_optimized',
-            normalization='LayerNorm',
-            add_bias_linear=False,
+            transformer_impl='inference_optimized', normalization='LayerNorm', add_bias_linear=False
         )
     config = _cfg(
         transformer_impl='inference_optimized',
@@ -819,7 +796,9 @@ def test_inference_optimized_and_variant_post_checks():
         add_qkv_bias=False,
     )
     assert config.transformer_impl == 'inference_optimized'
-    with pytest.raises(AssertionError, match="Currently context parallelism is not supported by DSAttention"):
+    with pytest.raises(
+        AssertionError, match="Currently context parallelism is not supported by DSAttention"
+    ):
         _cfg(
             experimental_attention_variant='dsa',
             context_parallel_size=2,
@@ -828,7 +807,9 @@ def test_inference_optimized_and_variant_post_checks():
         )
     with pytest.raises(AssertionError, match="inference_fuse_tp_communication is only supported"):
         _cfg(inference_fuse_tp_communication=True)
-    with pytest.raises(AssertionError, match="inference_disable_triton_nvls_kernels is only supported"):
+    with pytest.raises(
+        AssertionError, match="inference_disable_triton_nvls_kernels is only supported"
+    ):
         _cfg(inference_disable_triton_nvls_kernels=True)
     with pytest.raises(AssertionError, match="Batch invariant mode only supports FlashAttention"):
         _cfg(batch_invariant_mode=True, attention_backend=AttnBackend.local)
