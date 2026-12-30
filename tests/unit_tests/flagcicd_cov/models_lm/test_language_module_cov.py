@@ -135,9 +135,10 @@ def test_compute_language_model_loss_raises_for_cg_capturable_with_te_below_2_7(
     config = _config(
         cross_entropy_loss_fusion=True,
         cross_entropy_fusion_impl='te',
-        cuda_graph_impl='full_iteration',
+        cuda_graph_impl='local',
         tensor_model_parallel_size=1,
     )
+    config.cuda_graph_impl = 'full_iteration'
     module = LanguageModule(config)
     module.pre_process = True
     module.post_process = False
