@@ -5,6 +5,7 @@ import logging
 
 import numpy
 import pytest
+import torch
 
 from megatron.core.datasets.blended_dataset import BlendedDataset
 from megatron.core.datasets.blended_megatron_dataset_config import BlendedMegatronDatasetConfig
@@ -70,6 +71,8 @@ def test_blended_dataset_normalizes_integer_weights_when_a_size_is_given(tmp_pat
 
 
 def test_blended_dataset_warns_when_blending_a_single_dataset(tmp_path, monkeypatch, caplog):
+    # An initialized process group takes precedence over the RANK environment variable.
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: False)
     monkeypatch.setenv("RANK", "0")
     datasets = [_dataset(tmp_path, 0)]
 

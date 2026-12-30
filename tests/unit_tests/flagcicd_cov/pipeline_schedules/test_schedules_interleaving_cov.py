@@ -49,7 +49,9 @@ class _StageModule(torch.nn.Module):
     def forward(self, data=None):
         if self._input_tensor is not None:
             data, self._input_tensor = self._input_tensor, None
-        return self.linear(data)
+        # The schedule can deallocate this output; nn.Linear's 3D result is a
+        # view on this stack, so give the stage output its own storage.
+        return self.linear(data).clone()
 
 
 def _config(pp_size, vp_size, **overrides):
@@ -160,6 +162,7 @@ def test_interleaved_training_reduces_loss_and_grads_per_chunk(vp2_world):
     config = _config(
         2,
         2,
+        batch_p2p_comm=False,
         timers=timers,
         no_sync_func=[no_sync_one, no_sync_two],
         num_microbatches_with_partial_activation_checkpoints=1,

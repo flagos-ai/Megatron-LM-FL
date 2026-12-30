@@ -43,6 +43,7 @@ def _config(**overrides):
     )
     config.hidden_size = HIDDEN_SIZE
     config.calculate_per_token_loss = False
+    config.experimental_attention_variant = None
     for key, value in overrides.items():
         setattr(config, key, value)
     return config

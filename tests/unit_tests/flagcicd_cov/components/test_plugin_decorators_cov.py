@@ -6,11 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import torch.distributed as dist
 
 import megatron.plugin.decorators as decorators
 import megatron.plugin.platform
-from megatron.core import parallel_state
 from megatron.core.optimizer.clip_grads import get_grad_norm_fp32
 from megatron.plugin.decorators import (
     _get_preferred_vendor,
@@ -29,17 +27,6 @@ def fresh_registry(monkeypatch):
     monkeypatch.setattr(decorators, '_lazy_registry', {})
     monkeypatch.setattr(decorators, '_plugin_impl_cache', {})
     monkeypatch.setattr(decorators, '_original_impl_cache', set())
-
-
-@pytest.fixture
-def single_rank_parallel_state(tmp_path):
-    dist.init_process_group(
-        backend='gloo', init_method=f'file://{tmp_path}/rendezvous', world_size=1, rank=0
-    )
-    parallel_state.initialize_model_parallel(1, 1)
-    yield
-    parallel_state.destroy_model_parallel()
-    dist.destroy_process_group()
 
 
 def test_get_preferred_vendor_returns_none_when_platform_query_fails(monkeypatch):
@@ -104,7 +91,7 @@ def test_overridable_function_falls_back_to_unknown_key_for_self_lambda(fresh_re
 
 
 def test_overridable_function_lazy_imports_plugin_mirror_module(
-    monkeypatch, fresh_registry, single_rank_parallel_state
+    monkeypatch, fresh_registry, model_parallel_state
 ):
     # monkeypatch torch.distributed so the single-process result is the identity reduction
     monkeypatch.setattr(torch.distributed, 'all_reduce', lambda tensor, op=None, group=None: tensor)

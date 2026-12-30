@@ -355,7 +355,8 @@ def test_backward_step_multimodule_runs_per_module_backward_and_collects_grads()
     )
 
     reference = torch.randn(2, 3, device='cuda', requires_grad=True)
-    ((reference @ weight).sum() * 2.0).backward()
+    reference_weight = weight.detach().clone().requires_grad_(True)
+    ((reference @ reference_weight).sum() * 2.0).backward()
     assert input_tensor_grad['language'] is None
     torch.testing.assert_close(input_tensor_grad['vision'], reference.grad, rtol=1e-5, atol=1e-5)
     ones = torch.ones(2, 3, device='cuda')

@@ -26,7 +26,9 @@ class TestDSAIndexerLossLoggingHelper:
         Utils.initialize_model_parallel(
             tensor_model_parallel_size=1, pipeline_model_parallel_size=1
         )
-        request.cls.pg = ProcessGroupCollection.use_mpu_process_groups(required_pgs=['tp'])
+        request.cls.pg = ProcessGroupCollection.use_mpu_process_groups(
+            required_pgs=['tp', 'pp', 'dp', 'cp']
+        )
         yield
         Utils.destroy_model_parallel()
 
@@ -59,8 +61,8 @@ class TestDSAIndexerLossLoggingHelper:
         assert tracker == {'reduce_group': None, 'avg_group': None}
 
     def test_reduce_loss_in_tracker_returns_when_empty_and_num_layers_is_none(self):
-        dsa_module.DSAIndexerLossLoggingHelper.reduce_loss_in_tracker()
-        assert dsa_module.DSAIndexerLossLoggingHelper.tracker == {}
+        dsa_module.DSAIndexerLossLoggingHelper.reduce_loss_in_tracker(pg_collection=self.pg)
+        assert dsa_module.DSAIndexerLossLoggingHelper.tracker == {'agreed_size': 0}
 
     def test_reduce_loss_in_tracker_reduces_across_pipeline_and_optional_groups(self):
         device = torch.cuda.current_device()
@@ -79,25 +81,27 @@ class TestDSAIndexerLossLoggingHelper:
             reduce_group=self.pg.tp,
             avg_group=self.pg.tp,
         )
-        dsa_module.DSAIndexerLossLoggingHelper.reduce_loss_in_tracker(num_layers=4)
+        dsa_module.DSAIndexerLossLoggingHelper.reduce_loss_in_tracker(
+            pg_collection=self.pg, num_layers=4
+        )
         expected = torch.tensor([3.0, 0.0, 5.0, 0.0], device=tracker['values'].device)
         assert torch.equal(tracker['values'], expected)
 
     def test_track_indexer_metrics_returns_when_tracker_stays_empty(self):
         dsa_module.DSAIndexerLossLoggingHelper.track_indexer_metrics(
-            loss_scale=2.0, iteration=1, writer=None, num_layers=None
+            loss_scale=2.0, iteration=1, writer=None, pg_collection=self.pg, num_layers=None
         )
-        assert dsa_module.DSAIndexerLossLoggingHelper.tracker == {}
+        assert dsa_module.DSAIndexerLossLoggingHelper.tracker == {'agreed_size': 0}
 
     @pytest.mark.parametrize(
-        'csa_compress_ratios,expected_avg',
+        'num_indexer_layers,expected_avg',
         [
             pytest.param(None, 4.0, id='legacy_all_layers'),
-            pytest.param([0, 4, 128, 4], 8.0, id='indexer_layers_only'),
+            pytest.param(2, 8.0, id='indexer_layers_only'),
         ],
     )
     def test_track_indexer_metrics_logs_averaged_indexer_loss(
-        self, tmp_path, csa_compress_ratios, expected_avg
+        self, tmp_path, num_indexer_layers, expected_avg
     ):
         from torch.utils.tensorboard import SummaryWriter
 
@@ -115,12 +119,14 @@ class TestDSAIndexerLossLoggingHelper:
             loss_scale=2.0,
             iteration=7,
             writer=writer,
+            pg_collection=self.pg,
             wandb_writer=wandb,
             total_loss_dict=total_loss_dict,
             num_layers=4,
-            csa_compress_ratios=csa_compress_ratios,
+            num_indexer_layers=num_indexer_layers,
         )
         writer.flush()
+        writer.close()
 
         tracker = dsa_module.DSAIndexerLossLoggingHelper.tracker
         assert torch.equal(tracker['values'], torch.zeros(4, device=tracker['values'].device))
@@ -158,6 +164,7 @@ class TestDSAIndexerLossLoggingHelper:
             loss_scale=2.0,
             iteration=1,
             writer=None,
+            pg_collection=self.pg,
             wandb_writer=None,
             total_loss_dict=total_loss_dict,
             num_layers=4,

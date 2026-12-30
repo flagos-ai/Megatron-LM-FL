@@ -256,6 +256,7 @@ def test_interleaved_defers_embedding_wgrad_through_last_model_chunk(model_paral
         2,
         2,
         defer_embedding_wgrad_compute=True,
+        batch_p2p_comm=False,
         finalize_model_grads_func=lambda *args, **kwargs: finalize_calls.append(args),
     )
     chunks = [

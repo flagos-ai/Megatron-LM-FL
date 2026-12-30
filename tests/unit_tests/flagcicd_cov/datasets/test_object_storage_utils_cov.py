@@ -206,6 +206,7 @@ def test_dataset_exists_rejects_local_prefixes():
 def test_cache_index_file_caches_the_s3_index_bytes_when_distributed_training_is_disabled(
     monkeypatch, tmp_path
 ):
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
     remote = tmp_path / "bucket" / "file.idx"
     remote.parent.mkdir(parents=True)
     remote.write_bytes(b"downloaded-index")
@@ -237,6 +238,8 @@ def test_cache_index_file_skips_the_download_for_nonzero_ranks(monkeypatch, tmp_
 def test_cache_index_file_caches_the_msc_index_bytes_when_distributed_training_is_disabled(
     monkeypatch, tmp_path
 ):
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
+
     class _FakeMsc:
         def __init__(self, objects):
             self.objects = objects

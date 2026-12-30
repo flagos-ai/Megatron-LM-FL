@@ -195,7 +195,9 @@ def test_interleaved_synchronizes_params_for_next_model_chunk(model_parallel):
     pp_group = parallel_state.get_pipeline_model_parallel_group()
     pp_rank = pp_group.rank()
     sync_calls = []
-    config = _config(2, 3, param_sync_func=lambda parameters: sync_calls.append(parameters))
+    config = _config(
+        2, 3, batch_p2p_comm=False, param_sync_func=lambda parameters: sync_calls.append(parameters)
+    )
     chunks = _build_chunks(config, 2, 3, pp_rank, 35)
     inputs = [_make_input(740 + index) for index in range(4)]
 
@@ -225,7 +227,7 @@ def test_interleaved_sequence_parallel_divides_tensor_shape_by_tp_size(model_par
     pp_group = parallel_state.get_pipeline_model_parallel_group()
     pp_rank = pp_group.rank()
     tp_rank = parallel_state.get_tensor_model_parallel_rank()
-    config = _config(2, 2, sequence_parallel=True)
+    config = _config(2, 2, batch_p2p_comm=False, sequence_parallel=True)
     chunks = [
         _SlicingChunk(config, _make_linear(37 + pp_rank).cuda(), pp_rank == 0, tp_rank, 2),
         _StageModule(config, _make_linear(37 + 2 + pp_rank).cuda(), 1),

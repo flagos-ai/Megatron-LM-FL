@@ -83,7 +83,7 @@ class TestBwdFusedIndexerLossNaive:
             fwd_mask,
             sparse_loss,
             self.pg,
-            calculate_per_token_loss,
+            calculate_per_token_loss=calculate_per_token_loss,
         )
         loss_ref.backward()
 
@@ -97,14 +97,20 @@ class TestBwdFusedIndexerLossNaive:
             softmax_scale,
             loss_coeff,
             sparse_loss,
-            torch.ones((), device=device),
-            self.pg,
-            causal_mask_override=bwd_mask,
+            mask=bwd_mask,
+            grad_loss=torch.ones((), device=device),
+            pg_collection=self.pg,
             calculate_per_token_loss=calculate_per_token_loss,
         )
 
         assert topk_ref.shape == (b, sq, min(index_topk, sq))
-        assert torch.all(topk_ref >= 0) and torch.all(topk_ref < sq)
+        valid = topk_ref >= 0
+        positions = torch.arange(sq, device=device).view(1, sq, 1)
+        expected_counts = (positions.squeeze(-1) + 1).clamp(max=index_topk).expand(b, sq)
+        assert torch.equal(valid.sum(dim=-1), expected_counts)
+        assert torch.all(topk_ref[~valid] == -1)
+        assert torch.all(topk_ref[valid] < sq)
+        assert torch.all(topk_ref <= positions)
         _assert_close_at_tf32(grad_q, q_ref.grad, 'grad_q mismatch')
         torch.testing.assert_close(
             grad_weights, weights_ref.grad, rtol=1e-2, atol=1e-4, msg='grad_weights mismatch'
@@ -140,9 +146,9 @@ class TestBwdFusedIndexerLossNaive:
             softmax_scale,
             0.0,
             False,
-            torch.ones((), device=device),
-            self.pg,
-            causal_mask_override=causal,
+            mask=causal,
+            grad_loss=torch.ones((), device=device),
+            pg_collection=self.pg,
         )
 
         assert torch.count_nonzero(grad_q) == 0
@@ -194,7 +200,6 @@ class TestFusedDSAIndexerLoss:
             mask,
             sparse_loss,
             self.pg,
-            False,
         )
         loss_ref.backward()
 
@@ -213,7 +218,6 @@ class TestFusedDSAIndexerLoss:
             mask,
             sparse_loss,
             self.pg,
-            False,
         )
         loss_fused.backward()
 
@@ -276,7 +280,6 @@ class TestBwdFusedIndexerLossTensorParallel:
             mask,
             False,
             pg_tp1,
-            False,
         )
         loss_tp1.backward()
         baseline = (
@@ -312,7 +315,6 @@ class TestBwdFusedIndexerLossTensorParallel:
             mask,
             False,
             pg_tp2,
-            False,
         )
         loss_tpn.backward()
 

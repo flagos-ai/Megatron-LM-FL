@@ -38,10 +38,10 @@ def _make_unevenly_sharded_dtensor():
     mesh = DeviceMesh("cuda", list(range(world_size)))
     rows = world_size * 3 + 2
     global_tensor = _make_global_arange(rows, 4)
-    local_list, _ = Shard(0)._split_tensor(
-        global_tensor, world_size, with_padding=False, contiguous=True
-    )
-    local = local_list[rank]
+    # The fixture deliberately assigns the remainder to the first ranks.
+    # Shard._split_tensor uses chunk-sized pieces instead, including empty
+    # trailing shards, which does not produce this fixture's intended layout.
+    local = torch.tensor_split(global_tensor, world_size, dim=0)[rank].contiguous()
     return (
         DTensor.from_local(
             local, mesh, (Shard(0),), shape=global_tensor.size(), stride=global_tensor.stride()

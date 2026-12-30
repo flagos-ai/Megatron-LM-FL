@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 import torch.distributed as dist
 
-from megatron.core import parallel_state
 from megatron.core.process_groups_config import ProcessGroupCollection, ProcessGroupHelperMeta
 
 
@@ -19,17 +18,6 @@ class _Group:
 
     def __repr__(self):
         return f'Group({self.name})'
-
-
-@pytest.fixture
-def single_rank_parallel_state(tmp_path):
-    dist.init_process_group(
-        backend='gloo', init_method=f'file://{tmp_path}/rendezvous', world_size=1, rank=0
-    )
-    parallel_state.initialize_model_parallel(1, 1)
-    yield
-    parallel_state.destroy_model_parallel()
-    dist.destroy_process_group()
 
 
 def test_helper_meta_blocks_direct_virtual_pipeline_size_assignment():
@@ -61,9 +49,7 @@ def test_process_group_collection_repr_marks_none_groups():
     assert 'dp(None)' in repr(collection)
 
 
-def test_setup_process_groups_for_optimizer_without_collection_disables_gloo(
-    single_rank_parallel_state,
-):
+def test_setup_process_groups_for_optimizer_without_collection_disables_gloo(model_parallel_state):
     model = SimpleNamespace(
         ddp_config=SimpleNamespace(
             num_distributed_optimizer_instances=1, use_distributed_optimizer=False
@@ -76,24 +62,24 @@ def test_setup_process_groups_for_optimizer_without_collection_disables_gloo(
     assert groups['intra_expt_dp_group_gloo'] is None
     assert groups['engram_dp_group_gloo'] is None
     assert groups['inter_dist_opt_group'] is None
-    assert groups['dp_group'].size() == 1
+    assert groups['dp_group'].size() == dist.get_world_size()
     assert groups['mp_group'].size() == 1
 
 
 def test_setup_process_groups_for_optimizer_without_collection_without_ddp_config(
-    single_rank_parallel_state,
+    model_parallel_state,
 ):
     model = SimpleNamespace(config=SimpleNamespace(context_parallel_size=1))
     groups = ProcessGroupCollection.setup_process_groups_for_optimizer(
         None, [model], use_gloo_process_groups=False
     )
     assert groups['inter_dist_opt_group'] is None
-    assert groups['intra_dist_opt_group'].size() == 1
-    assert groups['dp_group'].size() == 1
-    assert groups['dp_cp_group'].size() == 1
-    assert groups['intra_dp_cp_group'].size() == 1
-    assert groups['expt_dp_group'].size() == 1
-    assert groups['intra_expt_dp_group'].size() == 1
+    assert groups['intra_dist_opt_group'].size() == dist.get_world_size()
+    assert groups['dp_group'].size() == dist.get_world_size()
+    assert groups['dp_cp_group'].size() == dist.get_world_size()
+    assert groups['intra_dp_cp_group'].size() == dist.get_world_size()
+    assert groups['expt_dp_group'].size() == dist.get_world_size()
+    assert groups['intra_expt_dp_group'].size() == dist.get_world_size()
     assert groups['mp_group'].size() == 1
     assert groups['expt_tp_pp_group'].size() == 1
 

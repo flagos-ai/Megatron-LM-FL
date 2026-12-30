@@ -10,6 +10,9 @@ from megatron.core.distributed.fsdp.src.megatron_fsdp.fully_shard import (
     fully_shard_model,
     fully_shard_optimizer,
 )
+from megatron.core.distributed.fsdp.src.megatron_fsdp.uneven_dtensor import (
+    uneven_dtensor_to_full_tensor,
+)
 from tests.unit_tests.test_utilities import Utils
 
 DIM = 8
@@ -238,7 +241,16 @@ def test_fully_shard_frozen_params_are_not_updated(model_parallel):
     reference = _reference_step(TinyFSDPModel, _rank_inputs(), frozen_second_layer=True)
     observed, expected = _observed_and_expected(model, reference)
     torch.testing.assert_close(observed, expected, rtol=1e-5, atol=1e-5)
-    torch.testing.assert_close(module.fc2.weight.detach(), frozen_before, rtol=0, atol=0)
+    # The eval forward swaps in raw parameter views whose storage FSDP releases
+    # afterwards. Read the persistent sharded weights through the state-dict
+    # hook instead of dereferencing a released raw parameter.
+    frozen_weight = model.state_dict()["module.fc2.weight"]
+    assert isinstance(frozen_weight, DTensor)
+    # Flat-buffer sharding can leave some ranks with empty local chunks; the
+    # standard DTensor gather assumes an even split of this individual weight.
+    torch.testing.assert_close(
+        uneven_dtensor_to_full_tensor(frozen_weight), frozen_before, rtol=0, atol=0
+    )
 
 
 def test_fully_shard_tied_weights_stay_tied_and_match_reference(model_parallel):
@@ -316,13 +328,13 @@ def test_megatron_fsdp_mixed_precision_context_restores_policy(model_parallel):
     with model.mixed_precision_context(
         MixedPrecisionPolicy(main_grads_dtype=torch.bfloat16, grad_comm_dtype=torch.bfloat16)
     ):
-        # reset_mixed_precision_policy always takes main_grads_dtype from the
-        # passed policy, but grad_comm_dtype is only reset when symmetric
-        # buffers / NCCL UB are used, so it keeps the model's value here.
+        # Runtime policy changes preserve the parameter and gradient buffer
+        # dtypes. Without NCCL UB / double buffering, communication dtype is
+        # preserved too.
         assert model.mp_policy.main_params_dtype == torch.float32
-        assert model.mp_policy.main_grads_dtype == torch.bfloat16
+        assert model.mp_policy.main_grads_dtype is None
         assert model.mp_policy.grad_comm_dtype is None
-        assert model.param_and_grad_buffer.mp_policy.main_grads_dtype == torch.bfloat16
+        assert model.param_and_grad_buffer.mp_policy.main_grads_dtype is None
         assert model.param_and_grad_buffer.mp_policy.grad_comm_dtype is None
 
     assert model.mp_policy.main_params_dtype == torch.float32
@@ -379,6 +391,9 @@ def test_megatron_fsdp_state_dict_round_trip_preserves_outputs(model_parallel):
         expected = model(_eval_input())
     assert not torch.allclose(before, expected)
 
+    # Inference swaps in raw parameters; finish the gather lifecycle to restore
+    # persistent DTensor parameters before copying a sharded checkpoint.
+    reloaded.synchronize_param_gather()
     reloaded.load_state_dict(state_dict, strict=False)
 
     with torch.no_grad():

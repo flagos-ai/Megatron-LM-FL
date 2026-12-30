@@ -59,6 +59,7 @@ def _make_config(**overrides):
         dsa_indexer_n_heads=4,
         dsa_indexer_head_dim=64,
         dsa_indexer_topk=16,
+        dsa_kernel_backend='none',
     )
     kwargs.update(overrides)
     return MLATransformerConfig(**kwargs)
@@ -228,8 +229,16 @@ class TestDSAttentionShareForward:
         attn = _make_ds_attention(config, layer_number=2).cuda()
         sq, b = 16, 2
         query, key, value, x, qr = self._make_inputs(config, sq, b)
-        with pytest.raises(AssertionError, match='no prev_topk_indices'):
-            attn(query=query, key=key, value=value, attention_mask=None, x=x, qr=qr)
+        with pytest.raises(RuntimeError, match='needs top-k indices from source computing layer 1'):
+            attn(
+                query=query,
+                key=key,
+                value=value,
+                attention_mask=None,
+                x=x,
+                qr=qr,
+                attn_mask_type=AttnMaskType.causal,
+            )
 
     def test_share_layer_reuses_prev_topk_indices_for_sparse_attention(self):
         config = _make_config(indexer_types=['full', 'share'])
@@ -247,6 +256,7 @@ class TestDSAttentionShareForward:
             x=x,
             qr=qr,
             prev_topk_indices=prev_topk,
+            attn_mask_type=AttnMaskType.causal,
         )
         expected = dsa_module.unfused_dsa_fn(query, key, value, prev_topk, attn.softmax_scale)
         assert output.shape == (sq, b, config.num_attention_heads * config.kv_channels)

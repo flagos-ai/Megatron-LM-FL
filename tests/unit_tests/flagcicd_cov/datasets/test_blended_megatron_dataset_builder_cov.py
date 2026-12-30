@@ -13,6 +13,17 @@ from megatron.core.datasets.megatron_dataset import MegatronDataset
 from megatron.core.datasets.utils import Split
 
 
+@pytest.fixture(autouse=True)
+def isolated_distributed_state(monkeypatch):
+    """Keep builder unit tests independent of torchrun's live process group.
+
+    Tests that exercise distributed branches opt in with _simulate_distributed,
+    which also replaces the rank and barrier. In particular, exception paths
+    must not leave other workers waiting in a real collective.
+    """
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: False)
+
+
 class _NumpyDataset(MegatronDataset):
     def __init__(self, dataset, dataset_path, indices, num_samples, index_split, config):
         super().__init__(dataset, dataset_path, indices, num_samples, index_split, config)

@@ -200,6 +200,7 @@ def test_gpt_dataset_build_low_level_dataset_requires_a_cache_path_for_object_st
 def test_gpt_dataset_build_low_level_dataset_streams_the_index_from_object_storage(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
     prefix = _write_indexed_dataset(
         tmp_path, os.path.join("bucket", "gpt_data"), [[1, 2, 3], [4, 5]]
     )
