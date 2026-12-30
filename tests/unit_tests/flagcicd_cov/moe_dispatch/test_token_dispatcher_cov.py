@@ -194,7 +194,12 @@ def test_hybrid_ep_manager_passes_drop_and_pad_check_with_capacity_factor(single
         )
 
 
-def test_deepep_manager_raises_import_error_when_deepep_missing(single_rank_groups):
+def test_deepep_manager_raises_import_error_when_deepep_missing(
+    single_rank_groups, monkeypatch
+):
+    # Some platform runtimes bundle optional DeepEP kernels. Hide the symbol so the
+    # missing-dependency branch is exercised consistently on every environment.
+    monkeypatch.setattr(token_dispatcher, "fused_dispatch", None)
     with pytest.raises(ImportError, match="DeepEP is not installed"):
         _DeepepManager(
             group=single_rank_groups.tp_ep,
@@ -227,8 +232,11 @@ def test_flex_dispatcher_deepep_backend_requires_tpxep_larger_than_one(single_ra
         )
 
 
-def test_flex_dispatcher_deepep_backend_raises_import_error_when_deepep_missing(model_parallel):
+def test_flex_dispatcher_deepep_backend_raises_import_error_when_deepep_missing(
+    model_parallel, monkeypatch
+):
     model_parallel(tensor_model_parallel_size=1, expert_model_parallel_size=2)
+    monkeypatch.setattr(token_dispatcher, "fused_dispatch", None)
     with pytest.raises(ImportError, match="DeepEP is not installed"):
         MoEFlexTokenDispatcher(
             4,
