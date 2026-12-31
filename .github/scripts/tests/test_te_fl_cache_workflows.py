@@ -11,6 +11,26 @@ def workflow(name):
 
 
 class WheelCacheWorkflowTests(unittest.TestCase):
+    def test_cuda_submodules_are_only_fetched_on_cache_miss(self):
+        steps = workflow("prepare_te_fl.yml")["jobs"]["prepare"]["steps"]
+        checkouts = [step for step in steps if step.get("with", {}).get("path") == "te-fl"]
+        self.assertTrue(checkouts)
+        for step in checkouts:
+            self.assertEqual(
+                step["with"]["submodules"],
+                "${{ inputs.platform == 'cuda' && 'false' || 'recursive' }}",
+            )
+        restore = next(step for step in steps if step.get("id") == "cache")
+        fetch = next(step for step in steps if step["name"] == "Fetch CUDA build submodules")
+        build = next(step for step in steps if step["name"] == "Build TE-FL wheel on cache miss")
+        self.assertLess(steps.index(restore), steps.index(fetch))
+        self.assertLess(steps.index(fetch), steps.index(build))
+        self.assertEqual(fetch["if"], "inputs.platform == 'cuda' && " + build["if"])
+        self.assertEqual(fetch["working-directory"], "te-fl")
+        self.assertIn("submodule update --init --recursive", fetch["run"])
+        self.assertNotIn("--remote", fetch["run"])
+        self.assertNotIn("continue-on-error", fetch)
+
     def test_preparation_uses_cache_only_for_acceleration(self):
         prepare = workflow("prepare_te_fl.yml")
         self.assertEqual(set(prepare[True]["workflow_call"]["outputs"]), {"wheel_artifact"})
