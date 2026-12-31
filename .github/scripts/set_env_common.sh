@@ -88,14 +88,16 @@ ci_ensure_curl() {
 }
 
 ci_install_yq() {
+  local status=0
   if command -v yq >/dev/null 2>&1; then
-    yq --version
-    return
-  fi
-
-  if ! command -v wget >/dev/null 2>&1; then
-    apt-get update -qq
-    apt-get install -y --no-install-recommends wget
+    echo "Using existing yq: $(command -v yq)"
+    if yq --version; then
+      return 0
+    else
+      status=$?
+      echo "::error::Existing yq failed to report its version (exit code $status)" >&2
+      return "$status"
+    fi
   fi
 
   local architecture
@@ -104,28 +106,83 @@ ci_install_yq() {
     aarch64|arm64) architecture=arm64 ;;
     *)
       echo "::error::Unsupported architecture for yq: $(uname -m)"
-      exit 1
+      return 1
       ;;
   esac
 
-  wget --tries=2 --timeout=60 -qO /usr/local/bin/yq \
-    "https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_${architecture}"
-  chmod 0755 /usr/local/bin/yq
-  yq --version
+  # Avoid relying on apt mirrors to bootstrap a downloader on Ascend.
+  local -a download
+  if command -v wget >/dev/null 2>&1; then
+    download=(wget --tries=2 --timeout=60 -qO -)
+  elif command -v curl >/dev/null 2>&1; then
+    download=(curl -fsSL --retry 1 --connect-timeout 30 --max-time 80)
+  else
+    download=("${CI_PYTHON_BIN:-python3}" -c '
+import shutil
+import sys
+import urllib.request
+
+with urllib.request.urlopen(sys.argv[1], timeout=60) as response:
+    shutil.copyfileobj(response, sys.stdout.buffer)
+')
+  fi
+
+  local url="https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_${architecture}"
+  local tmp
+  tmp=$(mktemp) || return 1
+  echo "Installing yq v4.45.1 for ${architecture} with ${download[0]}"
+  if timeout --kill-after=10s 180s "${download[@]}" "$url" > "$tmp" &&
+    test -s "$tmp" && install -m 0755 "$tmp" /usr/local/bin/yq; then
+    rm -f "$tmp"
+  else
+    status=$?
+    rm -f "$tmp"
+    echo "::error::Failed to install yq v4.45.1 for ${architecture} (exit code $status)" >&2
+    return "$status"
+  fi
+
+  if yq --version; then
+    return 0
+  else
+    status=$?
+    echo "::error::Installed yq failed to report its version (exit code $status)" >&2
+    return "$status"
+  fi
 }
 
 ci_install_envsubst() {
+  local status=0
   if command -v envsubst >/dev/null 2>&1; then
-    return
+    echo "Using existing envsubst: $(command -v envsubst)"
+    return 0
   fi
 
-  if apt-get update -qq && apt-get install -y --no-install-recommends gettext-base; then
-    return
-  fi
-  if command -v conda >/dev/null 2>&1 && conda install -y -q gettext; then
-    return
+  echo "Installing envsubst with apt-get"
+  if timeout --kill-after=10s 120s bash -c \
+    'apt-get update -qq && apt-get install -y --no-install-recommends gettext-base'; then
+    echo "Installed envsubst with apt-get"
+    return 0
+  else
+    status=$?
+    echo "::warning::Failed to install gettext-base with apt-get (exit code $status); trying conda fallback" >&2
   fi
 
+  local conda_bin
+  if conda_bin=$(type -P conda 2>/dev/null); then
+    # conda may also be a shell function, which timeout cannot execute.
+    echo "Installing envsubst with conda"
+    if timeout --kill-after=10s 180s "$conda_bin" install -y -q gettext; then
+      echo "Installed envsubst with conda"
+      return 0
+    else
+      status=$?
+      echo "::warning::Failed to install gettext with conda (exit code $status); using Python fallback" >&2
+    fi
+  else
+    echo "conda executable is unavailable; using Python fallback"
+  fi
+
+  echo "Installing Python fallback for envsubst"
   cat > /usr/local/bin/envsubst <<'ENVEOF'
 #!/usr/bin/env python3
 import os
@@ -193,7 +250,12 @@ PY
       __CI_RUNTIME_PIP__)
         case "$kind" in
           package) packages+=("$value") ;;
-          arg) install_args+=("$value") ;;
+          arg)
+            if [[ "${1:-}" == --respect-requires-python && "$value" == --ignore-requires-python ]]; then
+              continue
+            fi
+            install_args+=("$value")
+            ;;
           *) echo "::error::Invalid runtime pip package record: $kind" >&2; return 1 ;;
         esac
         ;;

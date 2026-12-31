@@ -34,7 +34,8 @@ setup_unit_environment() {
   configure_ppu_runtime
   validate_ppu_capacity
 
-  # Asset-dependent tests validate their fixtures; unrelated groups need no tokenizers.
+  PYTHONPATH="$CI_PROJECT_ROOT:${PYTHONPATH:-}" \
+    "$CI_PYTHON_BIN" "$SCRIPT_DIR/prepare_unit_tokenizers.py" ppu
   # Install only the checked-out Megatron source. Never resolve the vendor stack here.
   ci_install_project
 }
@@ -56,20 +57,58 @@ setup_build_environment() {
 
 prepare_ppu_gpt2_cache() {
   # The GPT2BPETokenizer wrapper loads "gpt2" even with local vocab/merges.
-  # Point it at a complete Hub cache supplied by the runner's tokenizer mount.
+  # Prefer the runner cache. Otherwise use the official GPT-2 files offline.
   local cache_root=/home/gitlab-runner/tokenizers/hf-cache
-  if [ ! -d "$cache_root/models--gpt2" ]; then
-    echo "::error::PPU GPT-2 Hub cache is missing: $cache_root/models--gpt2" >&2
-    return 1
-  fi
   ci_export_env HF_HUB_CACHE "$cache_root"
   ci_export_env HF_HUB_OFFLINE 1
   ci_export_env TRANSFORMERS_OFFLINE 1
 
   "$CI_PYTHON_BIN" - <<'PY'
+import shutil
+from pathlib import Path
+
 from transformers import AutoTokenizer
 
-tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=True)
+
+def prepare_local_gpt2():
+    # Transformers resolves a relative model name from the job working directory.
+    local = Path("gpt2")
+    if local.is_symlink() or local.is_mount():
+        raise RuntimeError(f"Refusing to write GPT-2 fallback through mount or symlink: {local}")
+    if local.exists() and not local.is_dir():
+        raise RuntimeError(f"GPT-2 fallback path is not a directory: {local}")
+    fixtures = Path("/opt/data/tokenizers/megatron")
+    files = (
+        (fixtures / "gpt2-vocab.json", local / "vocab.json"),
+        (fixtures / "gpt2-merges.txt", local / "merges.txt"),
+    )
+    for source, destination in files:
+        if not source.is_file() or source.stat().st_size == 0:
+            raise RuntimeError(f"Missing GPT-2 tokenizer fixture: {source}")
+        if destination.is_symlink() or destination.is_mount():
+            raise RuntimeError(
+                f"Refusing to write GPT-2 fallback through mount or symlink: {destination}"
+            )
+        if destination.exists() and destination.is_dir():
+            raise RuntimeError(f"GPT-2 fallback file path is a directory: {destination}")
+    config = local / "config.json"
+    if config.is_symlink() or config.is_mount():
+        raise RuntimeError(f"Refusing to write GPT-2 fallback through mount or symlink: {config}")
+    if config.exists() and config.is_dir():
+        raise RuntimeError(f"GPT-2 fallback config path is a directory: {config}")
+    local.mkdir(exist_ok=True)
+    for source, destination in files:
+        shutil.copyfile(source, destination)
+    config.write_text('{"model_type":"gpt2"}')
+
+
+try:
+    tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=True)
+except OSError:
+    prepare_local_gpt2()
+    tokenizer = AutoTokenizer.from_pretrained("gpt2", local_files_only=True)
+if tokenizer.vocab_size != 50257:
+    raise ValueError(f"Unexpected GPT-2 vocab size: {tokenizer.vocab_size}")
 print(f"PPU GPT-2 offline cache passed; vocab={tokenizer.vocab_size}")
 PY
 }
