@@ -29,7 +29,7 @@ jobs:
       skip_prepare: ${{ steps.config.outputs.skip_prepare }}
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
@@ -142,7 +142,7 @@ jobs:
       - name: Checkout Megatron source (attempt 1)
         id: checkout_megatron_1
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
         id: checkout_megatron_2
         if: steps.checkout_megatron_1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
@@ -161,7 +161,7 @@ jobs:
       - name: Checkout Megatron source (attempt 3)
         id: checkout_megatron_3
         if: steps.checkout_megatron_2.outcome == 'failure'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
@@ -170,7 +170,7 @@ jobs:
       - name: Checkout TransformerEngine-FL (attempt 1)
         id: checkout_te_fl_1
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: flagos-ai/TransformerEngine-FL
           ref: main
@@ -182,7 +182,7 @@ jobs:
         id: checkout_te_fl_2
         if: steps.checkout_te_fl_1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: flagos-ai/TransformerEngine-FL
           ref: main
@@ -193,7 +193,7 @@ jobs:
       - name: Checkout TransformerEngine-FL (attempt 3)
         id: checkout_te_fl_3
         if: steps.checkout_te_fl_2.outcome == 'failure'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: flagos-ai/TransformerEngine-FL
           ref: main
@@ -297,7 +297,7 @@ jobs:
           key: ${{ steps.cache_key.outputs.key }}
 
       - name: Upload prepared TE-FL wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: te-fl-wheel-${{ inputs.platform }}-${{ github.run_attempt }}
           path: te-fl-wheel/*.whl
