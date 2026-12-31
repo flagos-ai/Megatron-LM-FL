@@ -65,10 +65,10 @@ jobs:
       allow_catalog_partial: ${{ steps.plan.outputs.allow_catalog_partial }}
       expected_unit_groups: ${{ steps.plan.outputs.expected_unit_groups }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Install matrix dependencies
@@ -107,7 +107,7 @@ jobs:
 
       - name: Upload unit test plan
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unit-test-plan
           path: unit-test-plan.json
@@ -140,7 +140,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout CI gate scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -195,7 +195,7 @@ jobs:
 
       - name: Download unit test plan
         if: always() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.platforms != '[]'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unit-test-plan
           path: unit-test-plan
@@ -226,7 +226,7 @@ jobs:
 
       - name: Download unit execution attestations
         if: always() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.platforms != '[]'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: coverage-*
           path: unit-results
