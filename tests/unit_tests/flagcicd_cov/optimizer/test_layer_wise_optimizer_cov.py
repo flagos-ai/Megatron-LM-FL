@@ -182,6 +182,7 @@ def test_bucket_is_managed_by_layer_wise_optimizer_reads_tag_and_default(model_p
 
 
 def test_layer_wise_optimizer_steps_shards_and_gathers_params_across_ranks(model_parallel):
+    pytest.importorskip("emerging_optimizers")
     model_parallel()
     ddp_model = _build_ddp_model(num_matrix_params=8, num_vector_params=8)
     optimizer = get_megatron_optimizer(
@@ -215,6 +216,7 @@ def test_layer_wise_optimizer_steps_shards_and_gathers_params_across_ranks(model
 
 
 def test_layer_wise_optimizer_with_expert_params_sets_bucket_lists_and_broadcasts(model_parallel):
+    pytest.importorskip("emerging_optimizers")
     model_parallel()
     ddp_model = _build_ddp_model(num_matrix_params=8, num_vector_params=8, mark_expert=True)
     optimizer = get_megatron_optimizer(
@@ -256,6 +258,7 @@ def test_layer_wise_optimizer_with_expert_params_sets_bucket_lists_and_broadcast
 
 
 def test_layer_wise_optimizer_state_dict_file_round_trip(model_parallel, tmp_path):
+    pytest.importorskip("emerging_optimizers")
     model_parallel()
     ddp_model = _build_ddp_model(num_matrix_params=4, num_vector_params=4)
     optimizer = get_megatron_optimizer(
