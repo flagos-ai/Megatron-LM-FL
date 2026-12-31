@@ -72,7 +72,7 @@ jobs:
     steps:
       - name: Checkout Source Code (attempt 1)
         id: checkout1
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         continue-on-error: true
         with:
           ref: ${{ inputs.source_ref || github.sha }}
@@ -83,7 +83,7 @@ jobs:
       - name: Checkout Source Code (attempt 2)
         id: checkout2
         if: steps.checkout1.outcome == 'failure'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         continue-on-error: true
         with:
           ref: ${{ inputs.source_ref || github.sha }}
@@ -94,7 +94,7 @@ jobs:
       - name: Checkout Source Code (attempt 3)
         id: checkout3
         if: steps.checkout2.outcome == 'failure'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
@@ -138,7 +138,7 @@ jobs:
           ci_install_runtime_packages
 
       - name: Download prepared TE-FL wheel
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.te_fl_artifact }}
           path: te-fl-wheel
@@ -232,7 +232,7 @@ jobs:
 
       - name: Upload Functional Test Logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: functional_tests-logs-${{ github.run_id }}-${{ inputs.device }}-${{ matrix.test_config.test_case }}
           path: ${{ github.workspace }}/test_output/${{ matrix.test_config.test_case }}/logs/
@@ -241,7 +241,7 @@ jobs:
 
       - name: Upload functional retry attempts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: functional-retry-${{ inputs.platform }}-${{ inputs.device }}-${{ matrix.test_config.test_case }}
           path: .retry-logs/
