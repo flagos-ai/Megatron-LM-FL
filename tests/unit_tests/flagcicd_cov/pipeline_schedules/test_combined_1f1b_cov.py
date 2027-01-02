@@ -142,7 +142,7 @@ def test_combined_no_pipelining_overlap_moe_matches_eager_reference(model_parall
     )
 
     schedule_grads = {
-        'embedding': model.embedding.weight.grad.detach().clone(),
+        'embedding': model.embedding.word_embeddings.weight.grad.detach().clone(),
         'output_layer': model.output_layer.weight.grad.detach().clone(),
     }
     for parameter in model.parameters():
@@ -157,7 +157,7 @@ def test_combined_no_pipelining_overlap_moe_matches_eager_reference(model_parall
         assert entry['lm loss'].item() == pytest.approx(reference_loss.item(), rel=1.6e-2, abs=1e-2)
     torch.testing.assert_close(
         schedule_grads['embedding'].float(),
-        2.0 * model.embedding.weight.grad.float(),
+        2.0 * model.embedding.word_embeddings.weight.grad.float(),
         rtol=1.6e-2,
         atol=1e-2,
     )
@@ -219,6 +219,7 @@ def test_combined_interleaved_pipelining_overlaps_forward_and_backward(model_par
     data = [_make_data(820), _make_data(821)]
     forward_data_store = []
     pending_inputs = []
+    stage0_outputs = []
     consumed_inputs = []
     consumed_outputs = []
     backward_grads = []
@@ -226,18 +227,23 @@ def test_combined_interleaved_pipelining_overlaps_forward_and_backward(model_par
     def forward_step_helper_preprocess(virtual_microbatch_id, model_chunk_id, microbatch_id):
         if model_chunk_id == 0:
             return None
-        hidden = pending_inputs.pop(0)
+        # A real pipeline receive is a leaf: keep the two chunk graphs separate
+        # and route the boundary gradient explicitly in the backward schedule.
+        hidden = pending_inputs.pop(0).detach().requires_grad_(True)
         consumed_inputs.append(hidden)
         return [hidden]
 
     def forward_step_helper_postprocess(model_chunk_id, output_tensor, num_tokens):
         if model_chunk_id == 0:
             pending_inputs.append(output_tensor)
+            stage0_outputs.append(output_tensor)
         else:
             consumed_outputs.append(output_tensor[0])
             backward_grads.append(torch.ones_like(output_tensor[0]))
 
     def backward_step_helper_preprocess(virtual_microbatch_id, model_chunk_id):
+        if model_chunk_id == 0:
+            return (None, stage0_outputs.pop(0), stage0_backward_grad)
         return (consumed_inputs.pop(0), consumed_outputs.pop(0), backward_grads.pop(0))
 
     def backward_step_helper_postprocess(virtual_microbatch_id):
@@ -248,8 +254,7 @@ def test_combined_interleaved_pipelining_overlaps_forward_and_backward(model_par
         return virtual_microbatch_id // 2
 
     def get_model_chunk_id(virtual_microbatch_id, forward):
-        assert forward or virtual_microbatch_id == 0
-        return virtual_microbatch_id % 2 if forward else 1
+        return virtual_microbatch_id % 2 if forward else 1 - virtual_microbatch_id
 
     schedule_args = (
         config,
@@ -272,6 +277,7 @@ def test_combined_interleaved_pipelining_overlaps_forward_and_backward(model_par
     combined.combined_1f1b_schedule_for_interleaved_pipelining(
         *schedule_args, f_virtual_microbatch_id=0
     )
+    schedule_hidden = pending_inputs[0].detach().clone()
     first_output = combined.combined_1f1b_schedule_for_interleaved_pipelining(
         *schedule_args, f_virtual_microbatch_id=1
     )
@@ -279,26 +285,47 @@ def test_combined_interleaved_pipelining_overlaps_forward_and_backward(model_par
     _, input_tensor_grad = combined.combined_1f1b_schedule_for_interleaved_pipelining(
         *schedule_args, f_virtual_microbatch_id=2, b_virtual_microbatch_id=0
     )
+    # The combined step only backpropagated chunk 1. Route its boundary gradient
+    # through chunk 0 as the real pipeline scheduler does before checking the
+    # embedding gradient.
+    stage0_backward_grad = input_tensor_grad.detach().clone()
+    combined.combined_1f1b_schedule_for_interleaved_pipelining(
+        *schedule_args, b_virtual_microbatch_id=1
+    )
 
     schedule_grads = {
-        'embedding': chunks[0].embedding.weight.grad.detach().clone(),
+        'embedding': chunks[0].embedding.word_embeddings.weight.grad.detach().clone(),
         'output_layer': chunks[1].output_layer.weight.grad.detach().clone(),
     }
     for chunk in chunks:
         for parameter in chunk.parameters():
             parameter.grad = None
 
-    with torch.autocast('cuda', dtype=torch.float32):
-        hidden = chunks[0](**data[0])
-        chunks[1].set_input_tensor([hidden])
-        reference_loss = chunks[1](**data[0])
-    hidden.retain_grad()
-    reference_loss.float().sum().backward()
+    from megatron.core.models.common.model_chunk_schedule_plan import (
+        TransformerModelChunkSchedulePlan,
+    )
 
-    assert input_tensor_grad.shape == hidden.shape
-    torch.testing.assert_close(input_tensor_grad, hidden.grad, rtol=1e-5, atol=1e-5)
+    with torch.autocast('cuda', dtype=torch.float32):
+        plan0 = chunks[0].build_schedule_plan(**data[0])
+        hidden = TransformerModelChunkSchedulePlan.run(plan0, None)
+    hidden_input = hidden.detach().requires_grad_(True)
+    chunks[1].set_input_tensor([hidden_input])
+    with torch.autocast('cuda', dtype=torch.float32):
+        plan1 = chunks[1].build_schedule_plan(**data[0])
+        reference_loss = TransformerModelChunkSchedulePlan.run(plan1, None)
+    TransformerModelChunkSchedulePlan.run(None, plan1, b_grad=torch.ones_like(reference_loss))
+    reference_hidden_grad = hidden_input.grad.detach().clone()
+    TransformerModelChunkSchedulePlan.run(None, plan0, b_grad=reference_hidden_grad)
+
+    torch.testing.assert_close(schedule_hidden, hidden, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(backward_output, reference_loss, rtol=1e-5, atol=1e-5)
+    assert input_tensor_grad.shape == reference_hidden_grad.shape
+    torch.testing.assert_close(input_tensor_grad, reference_hidden_grad, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(
-        schedule_grads['embedding'], chunks[0].embedding.weight.grad, rtol=1e-5, atol=1e-5
+        schedule_grads['embedding'],
+        chunks[0].embedding.word_embeddings.weight.grad,
+        rtol=1e-5,
+        atol=1e-5,
     )
     torch.testing.assert_close(
         schedule_grads['output_layer'], chunks[1].output_layer.weight.grad, rtol=1e-5, atol=1e-5

@@ -21,6 +21,7 @@ def test_hyper_comm_grid_reads_world_size_from_initialized_distributed(monkeypat
 
 def test_hyper_comm_grid_raises_when_world_size_is_unknowable(monkeypatch):
     monkeypatch.delenv('WORLD_SIZE', raising=False)
+    monkeypatch.setattr(torch.distributed, 'is_initialized', lambda: False)
     with pytest.raises(RuntimeError, match='Cannot determine world size'):
         HyperCommGrid([2, 2], ['dp', 'mp'])
 

@@ -17,7 +17,20 @@ from megatron.core.rerun_state_machine import (
     RerunMode,
     RerunState,
     RerunStateMachine,
+    RerunValidationStatus,
 )
+
+
+def _status_forms(status):
+    return {status.value, str(status)}
+
+
+def _has_status(text, status):
+    return any(f'status={form}' in text for form in _status_forms(status))
+
+
+def _count_status(text, status):
+    return sum(text.count(f'status={form}') for form in _status_forms(status))
 
 
 @pytest.fixture
@@ -133,7 +146,7 @@ def test_validate_result_only_logs_when_reruns_are_disabled_and_result_is_not_fa
     machine.validate_result(torch.tensor(float('nan')), torch.isnan, 'loss is NaN', fatal=False)
     machine.validate_result(torch.tensor(1.0), torch.isnan, 'loss is NaN', fatal=True)
     contents = tracker.read_text()
-    assert contents.count('status=RerunValidationStatus.RERUN_DISABLED') == 1
+    assert _count_status(contents, RerunValidationStatus.RERUN_DISABLED) == 1
 
 
 def test_non_reproducible_rerun_requests_exit_when_validation_is_fatal(make_machine, tmp_path):
@@ -150,7 +163,7 @@ def test_non_reproducible_rerun_requests_exit_when_validation_is_fatal(make_mach
     assert exit_flags == (False, True, EXIT_CODE_FAILED_ON_RESULT_VALIDATION)
     assert machine.state == RerunState.RERUNNING_IN_PLACE
     tracker = (tmp_path / 'tracker.log').read_text()
-    assert 'status=RerunValidationStatus.FIRST_RERUN_NOT_REPRODUCIBLE' in tracker
+    assert _has_status(tracker, RerunValidationStatus.FIRST_RERUN_NOT_REPRODUCIBLE)
 
 
 def test_non_reproducible_rerun_continues_when_validation_is_not_fatal(make_machine):
@@ -186,8 +199,8 @@ def test_reproducible_rerun_requests_a_checkpoint_and_exits(make_machine, gpu_id
     assert machine.suspicious_node == os.uname()[1]
     assert machine.suspicious_device == 'gpu0'
     tracker = (tmp_path / 'tracker.log').read_text()
-    assert 'status=RerunValidationStatus.INITIAL_RUN' in tracker
-    assert 'status=RerunValidationStatus.FIRST_RERUN_REPRODUCIBLE' in tracker
+    assert _has_status(tracker, RerunValidationStatus.INITIAL_RUN)
+    assert _has_status(tracker, RerunValidationStatus.FIRST_RERUN_REPRODUCIBLE)
 
 
 def test_reproducible_rerun_continues_when_validation_is_not_fatal(make_machine, gpu_id):
@@ -234,7 +247,7 @@ def test_resuming_on_another_gpu_with_a_mismatch_continues(make_machine, gpu_id,
     assert batches == [1]
     assert exit_flags == (False, False, 0)
     assert resumed.state == RerunState.NOT_RUNNING_YET
-    assert 'status=RerunValidationStatus.SECOND_RERUN_NOT_REPRODUCIBLE' in tracker.read_text()
+    assert _has_status(tracker.read_text(), RerunValidationStatus.SECOND_RERUN_NOT_REPRODUCIBLE)
     exit_flags, batches = _run_step(resumed, iterator, [(torch.tensor(5.0), False)])
     assert batches == [2]
     assert exit_flags == (False, False, 0)
@@ -264,7 +277,7 @@ def test_resuming_on_another_gpu_with_a_match_continues(make_machine, gpu_id, tm
     exit_flags, _ = _run_step(resumed, iterator, [(torch.tensor(2.0), False)], fatal=False)
     assert exit_flags == (False, False, 0)
     assert resumed.state == RerunState.NOT_RUNNING_YET
-    assert 'status=RerunValidationStatus.SECOND_RERUN_REPRODUCIBLE' in tracker.read_text()
+    assert _has_status(tracker.read_text(), RerunValidationStatus.SECOND_RERUN_REPRODUCIBLE)
 
 
 def test_report_mode_records_relative_differences_between_reruns(make_machine):
@@ -315,12 +328,12 @@ def test_validation_errors_are_appended_to_the_tracker_file(make_machine, tmp_pa
     _run_step(machine, iterator, [(torch.tensor(2.0), True), (torch.tensor(2.0), False)])
     record = re.compile(
         r"ts=\S+ \S+ node=\S+ device=gpu0 jobID=\S+ rank=0 iteration=2 "
-        r"status=RerunValidationStatus\.(\w+) result=2\.0 message='loss'"
+        r"status=(?:RerunValidationStatus\.)?(\w+) result=2\.0 message='loss'"
     )
     lines = tracker.read_text().splitlines()
     assert len(lines) == 2
     matches = [record.fullmatch(line) for line in lines]
-    assert [match.group(1) if match else '' for match in matches] == [
-        'INITIAL_RUN',
-        'FIRST_RERUN_REPRODUCIBLE',
+    assert [(match.group(1).lower() if match else '') for match in matches] == [
+        'initial_run',
+        'first_rerun_reproducible',
     ]

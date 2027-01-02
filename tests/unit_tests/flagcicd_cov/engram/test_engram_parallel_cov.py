@@ -73,7 +73,7 @@ def test_engram_embedding_gpu_init_repeats_for_same_seed_and_varies_with_engram_
     assert first.num_embeddings_per_partition == 8
     assert first.vocab_start_index == 8 * first.embedding_parallel_rank
     assert first.vocab_end_index == first.vocab_start_index + 8
-    assert first.weight.device.type == "cuda"
+    assert first.weight.device.type in ("cuda", "npu")
     assert first.weight.tensor_model_parallel is True
     assert first.weight.partition_dim == 0
     assert first.weight.partition_stride == 1

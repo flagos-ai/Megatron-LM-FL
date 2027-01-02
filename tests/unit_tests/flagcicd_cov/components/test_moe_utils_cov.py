@@ -5,9 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import torch.distributed as dist
 
-from megatron.core import parallel_state
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer.moe import moe_logging, moe_utils
@@ -25,17 +23,6 @@ class _CpGroup:
 
     def rank(self):
         return self._rank
-
-
-@pytest.fixture
-def single_rank_parallel_state(tmp_path):
-    dist.init_process_group(
-        backend='gloo', init_method=f'file://{tmp_path}/rendezvous', world_size=1, rank=0
-    )
-    parallel_state.initialize_model_parallel(1, 1)
-    yield
-    parallel_state.destroy_model_parallel()
-    dist.destroy_process_group()
 
 
 @pytest.fixture
@@ -258,7 +245,7 @@ def test_track_moe_metrics_reports_aggregated_loss(isolated_moe_tracker, identit
     assert log_string == ' load_balancing_loss: 0.50 |'
 
 
-def test_apply_biased_logits_adds_layer_shared_bias(single_rank_parallel_state):
+def test_apply_biased_logits_adds_layer_shared_bias(model_parallel_state):
     model_parallel_cuda_manual_seed(1234)
     torch.manual_seed(1234)
     logits = torch.zeros(3, 4)
@@ -271,7 +258,7 @@ def test_apply_biased_logits_adds_layer_shared_bias(single_rank_parallel_state):
     torch.testing.assert_close(first, second)
 
 
-def test_random_stes_shared_reuses_cached_bias_per_layer(single_rank_parallel_state, monkeypatch):
+def test_random_stes_shared_reuses_cached_bias_per_layer(model_parallel_state, monkeypatch):
     monkeypatch.setattr(moe_utils.RandomSTEShared, '_cache', {})
     logits = torch.zeros(3, 4)
     first = moe_utils.RandomSTEShared.apply(logits, -0.5, 3)
@@ -280,14 +267,14 @@ def test_random_stes_shared_reuses_cached_bias_per_layer(single_rank_parallel_st
     torch.testing.assert_close(second, first)
 
 
-def test_random_ste_backward_passes_gradient_through(single_rank_parallel_state):
+def test_random_ste_backward_passes_gradient_through(model_parallel_state):
     logits = torch.zeros(3, 4, requires_grad=True)
     randomized = moe_utils.RandomSTE.apply(logits)
     randomized.sum().backward()
     assert logits.grad.tolist() == [[1.0] * 4] * 3
 
 
-def test_random_stes_shared_backward_returns_none_for_extra_inputs(single_rank_parallel_state):
+def test_random_stes_shared_backward_returns_none_for_extra_inputs(model_parallel_state):
     logits = torch.zeros(3, 4, requires_grad=True)
     out = moe_utils.RandomSTEShared.apply(logits, 0.5, 2)
     out.sum().backward()

@@ -248,12 +248,12 @@ DERIVED = [
         dict(
             fine_grained_activation_offloading=True,
             offload_modules=['core_attn'],
-            cuda_graph_impl='full_iteration',
+            cuda_graph_impl='transformer_engine',
             cuda_graph_warmup_steps=1,
             fine_grained_offloading_max_inflight_offloads=2,
         ),
-        dict(cuda_graph_impl='full_iteration'),
-        id='offloading_with_full_iteration_graph',
+        dict(cuda_graph_impl='transformer_engine'),
+        id='offloading_with_transformer_engine_graph',
     ),
     pytest.param(
         dict(

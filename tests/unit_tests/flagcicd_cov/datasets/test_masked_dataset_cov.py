@@ -136,6 +136,7 @@ def test_masked_dataset_config_warns_when_geometric_distribution_overrides_the_d
     monkeypatch, caplog
 ):
     monkeypatch.setenv("RANK", "0")
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
 
     with caplog.at_level(logging.WARNING):
         config = _config(masking_use_geometric_distribution=True, masking_use_longer_ngrams=True)

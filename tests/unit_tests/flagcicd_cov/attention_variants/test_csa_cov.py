@@ -1,5 +1,5 @@
 # Copyright (c) 2026, BAAI. All rights reserved.
-"""CompressedSparseAttention components: Compressor overlap layout and APE shape, token dropping past full groups, CSAIndexer wiring with rotating compressor, process-group defaults, MTP layer numbering, and uncompressed-KV fallback."""
+"""CompressedSparseAttention components: Compressor overlap layout and APE shape, token dropping past full groups, CSAIndexer wiring with rotating compressor, explicit process groups, MTP layer numbering, and uncompressed-KV fallback."""
 
 import pytest
 import torch
@@ -44,6 +44,7 @@ def _make_config(**overrides):
         dsa_indexer_n_heads=8,
         dsa_indexer_head_dim=64,
         dsa_indexer_topk=8,
+        dsa_kernel_backend='none',
     )
     kwargs.update(overrides)
     return MLATransformerConfig(**kwargs)
@@ -84,50 +85,10 @@ def _make_csa_submodules():
     )
 
 
-class TestCompressorConstruction:
-
-    @pytest.fixture(scope='class', autouse=True)
-    def setup_model_parallel(self):
-        Utils.initialize_model_parallel(
-            tensor_model_parallel_size=1, pipeline_model_parallel_size=1
-        )
-        torch.manual_seed(42)
-        model_parallel_cuda_manual_seed(42)
-        yield
-        Utils.destroy_model_parallel()
-
-    @pytest.mark.parametrize(
-        'compress_ratio,expected_coff',
-        [pytest.param(4, 2, id='overlap'), pytest.param(128, 1, id='non_overlap')],
-    )
-    def test_compressor_resolves_default_process_groups_and_ape_layout(
-        self, compress_ratio, expected_coff
-    ):
-        config = _make_config()
-        compressor = Compressor(
-            config=config,
-            submodules=_make_compressor_submodules(),
-            compress_ratio=compress_ratio,
-            head_dim=config.v_head_dim,
-            rotate=False,
-            rotary_pos_emb=None,
-            pg_collection=None,
-        )
-        assert get_pg_size(compressor.pg_collection.tp) == 1
-        assert compressor.compress_ratio == compress_ratio
-        assert compressor.overlap is (compress_ratio == 4)
-        assert compressor.coff == expected_coff
-        assert compressor.ape.shape == (compress_ratio, expected_coff * config.v_head_dim)
-        assert compressor.ape.dtype == torch.float32
-
-
-class TestCompressorForward:
-
-    @pytest.fixture(scope='class', autouse=True)
-    def setup_model_parallel(self, request):
-        Utils.initialize_model_parallel(
-            tensor_model_parallel_size=1, pipeline_model_parallel_size=1
-        )
+@pytest.fixture(scope='class', autouse=True)
+def setup_model_parallel(request):
+    Utils.initialize_model_parallel(tensor_model_parallel_size=1, pipeline_model_parallel_size=1)
+    try:
         torch.manual_seed(42)
         model_parallel_cuda_manual_seed(42)
         cls = request.cls
@@ -140,7 +101,39 @@ class TestCompressorForward:
             cp_group=cls.pg.cp,
         )
         yield
+    finally:
         Utils.destroy_model_parallel()
+
+
+class TestCompressorConstruction:
+
+    @pytest.mark.parametrize(
+        'compress_ratio,expected_coff',
+        [pytest.param(4, 2, id='overlap'), pytest.param(128, 1, id='non_overlap')],
+    )
+    def test_compressor_uses_explicit_process_groups_and_ape_layout(
+        self, compress_ratio, expected_coff
+    ):
+        config = self.config
+        compressor = Compressor(
+            config=config,
+            submodules=_make_compressor_submodules(),
+            compress_ratio=compress_ratio,
+            head_dim=config.v_head_dim,
+            rotate=False,
+            rotary_pos_emb=None,
+            pg_collection=self.pg,
+        )
+        assert compressor.pg_collection is self.pg
+        assert get_pg_size(compressor.pg_collection.tp) == 1
+        assert compressor.compress_ratio == compress_ratio
+        assert compressor.overlap is (compress_ratio == 4)
+        assert compressor.coff == expected_coff
+        assert compressor.ape.shape == (compress_ratio, expected_coff * config.v_head_dim)
+        assert compressor.ape.dtype == torch.float32
+
+
+class TestCompressorForward:
 
     @pytest.mark.parametrize(
         'compress_ratio,seq_len',
@@ -171,31 +164,15 @@ class TestCompressorForward:
 
 class TestCSAIndexerConstruction:
 
-    @pytest.fixture(scope='class', autouse=True)
-    def setup_model_parallel(self, request):
-        Utils.initialize_model_parallel(
-            tensor_model_parallel_size=1, pipeline_model_parallel_size=1
-        )
-        torch.manual_seed(42)
-        model_parallel_cuda_manual_seed(42)
-        cls = request.cls
-        cls.config = _make_config()
-        cls.rotary = RotaryEmbedding(
-            cls.config.qk_pos_emb_head_dim,
-            rotary_percent=cls.config.rotary_percent,
-            rotary_base=cls.config.rotary_base,
-        )
-        yield
-        Utils.destroy_model_parallel()
-
-    def test_csa_indexer_resolves_default_process_groups_and_builds_rotating_compressor(self):
+    def test_csa_indexer_uses_explicit_process_groups_and_builds_rotating_compressor(self):
         indexer = CSAIndexer(
             config=self.config,
             submodules=_make_csa_indexer_submodules(),
             compress_ratio=4,
             rotary_pos_emb=self.rotary,
-            pg_collection=None,
+            pg_collection=self.pg,
         )
+        assert indexer.pg_collection is self.pg
         assert get_pg_size(indexer.pg_collection.tp) == 1
         assert indexer.compress_ratio == 4
         assert indexer.index_n_heads == self.config.dsa_indexer_n_heads
@@ -208,36 +185,18 @@ class TestCSAIndexerConstruction:
 
 class TestCSAConstruction:
 
-    @pytest.fixture(scope='class', autouse=True)
-    def setup_model_parallel(self, request):
-        Utils.initialize_model_parallel(
-            tensor_model_parallel_size=1, pipeline_model_parallel_size=1
-        )
-        torch.manual_seed(42)
-        model_parallel_cuda_manual_seed(42)
-        cls = request.cls
-        cls.config = _make_config()
-        cls.pg = ProcessGroupCollection.use_mpu_process_groups(required_pgs=['tp', 'cp'])
-        cls.rotary = RotaryEmbedding(
-            cls.config.qk_pos_emb_head_dim,
-            rotary_percent=cls.config.rotary_percent,
-            rotary_base=cls.config.rotary_base,
-            cp_group=cls.pg.cp,
-        )
-        yield
-        Utils.destroy_model_parallel()
-
-    def test_csa_resolves_default_process_groups_and_builds_compressor_and_indexer(self):
+    def test_csa_uses_explicit_process_groups_and_builds_compressor_and_indexer(self):
         csa = CompressedSparseAttention(
             config=self.config,
             submodules=_make_csa_submodules(),
             layer_number=1,
             attn_mask_type=AttnMaskType.causal,
             attention_type='self',
-            pg_collection=None,
+            pg_collection=self.pg,
             rotary_pos_emb=self.rotary,
             compress_ratio=4,
         )
+        assert csa.pg_collection is self.pg
         assert get_pg_size(csa.pg_collection.tp) == 1
         assert csa.compress_ratio == 4
         assert csa.window_size == self.config.csa_window_size
@@ -263,28 +222,9 @@ class TestCSAConstruction:
         assert csa.layer_number == 1 + self.config.num_layers
 
 
-class TestCSABuildKvFull:
+class TestCSAShortSequence:
 
-    @pytest.fixture(scope='class', autouse=True)
-    def setup_model_parallel(self, request):
-        Utils.initialize_model_parallel(
-            tensor_model_parallel_size=1, pipeline_model_parallel_size=1
-        )
-        torch.manual_seed(42)
-        model_parallel_cuda_manual_seed(42)
-        cls = request.cls
-        cls.config = _make_config()
-        cls.pg = ProcessGroupCollection.use_mpu_process_groups(required_pgs=['tp', 'cp'])
-        cls.rotary = RotaryEmbedding(
-            cls.config.qk_pos_emb_head_dim,
-            rotary_percent=cls.config.rotary_percent,
-            rotary_base=cls.config.rotary_base,
-            cp_group=cls.pg.cp,
-        )
-        yield
-        Utils.destroy_model_parallel()
-
-    def test_build_kv_full_returns_uncompressed_kv_when_input_shorter_than_ratio(self):
+    def test_forward_uses_only_uncompressed_kv_when_input_shorter_than_ratio(self):
         csa = CompressedSparseAttention(
             config=self.config,
             submodules=_make_csa_submodules(),
@@ -299,7 +239,14 @@ class TestCSABuildKvFull:
         batch_size = 2
         kv = torch.randn(3, batch_size, self.config.v_head_dim, dtype=torch.bfloat16, device=device)
         x = torch.randn(3, batch_size, self.config.hidden_size, dtype=torch.bfloat16, device=device)
-        kv_full, compressed_kv, n_compressed = csa._build_kv_full(kv, x)
-        assert kv_full is kv
-        assert compressed_kv is None
-        assert n_compressed == 0
+        assert csa.compressor(x) is None
+        heads = self.config.num_attention_heads
+        query = kv.new_zeros(3, batch_size, heads, self.config.v_head_dim)
+        key = kv.unsqueeze(2)
+        actual = csa(query, key, key, attention_mask=None, x=x)
+
+        # With zero queries and a zero sink, each visible token and the sink
+        # have equal probability. The sink contributes no value.
+        counts = torch.arange(2, 5, device=device).view(3, 1, 1)
+        expected = (kv.float().cumsum(0) / counts).to(kv.dtype)
+        torch.testing.assert_close(actual, expected.repeat(1, 1, heads), rtol=1.6e-2, atol=1e-2)

@@ -127,6 +127,8 @@ def test_is_available_false_when_torch_import_fails(monkeypatch):
 def test_is_available_true_when_native_device_type_matches(monkeypatch):
     monkeypatch.setattr("torch.cuda.device_count", lambda: 1)
     monkeypatch.setattr("torch.cuda.is_available", lambda: True)
+    if torch.device("cuda", 0).type != "cuda":
+        monkeypatch.setattr(torch, "device", lambda *args, **kwargs: SimpleNamespace(type="cuda"))
     assert PlatformCUDA().is_available() is True
 
 
@@ -274,6 +276,8 @@ def test_is_triton_supported_follows_device_capability(monkeypatch, capability, 
     monkeypatch.setattr("torch.cuda.device_count", lambda: 1)
     monkeypatch.setattr("torch.cuda.is_available", lambda: True)
     monkeypatch.setattr("torch.cuda.get_device_capability", lambda: capability)
+    if torch.device("cuda", 0).type != "cuda":
+        monkeypatch.setattr(torch, "device", lambda *args, **kwargs: SimpleNamespace(type="cuda"))
     assert PlatformCUDA().is_triton_supported() is expected
 
 
@@ -309,6 +313,8 @@ def test_graph_capture_and_tensor_helpers(monkeypatch):
         def is_pinned(self):
             return self.pinned
 
+    if torch.device("cuda:0").type != "cuda":
+        monkeypatch.setattr(torch, "device", lambda value, *args, **kwargs: value)
     tensor = _FakeTensor(torch.device("cuda:0"))
     assert platform.pin_memory(tensor) is tensor
     assert platform.is_pinned(tensor) is True

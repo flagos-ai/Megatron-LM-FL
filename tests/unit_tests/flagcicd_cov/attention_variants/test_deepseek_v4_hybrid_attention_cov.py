@@ -1,6 +1,8 @@
 # Copyright (c) 2026, BAAI. All rights reserved.
 """DSv4 hybrid attention: fused q RMS norm, MTP compress-ratio and yarn rotary selection, activation-offload and selective-recompute forward parity, dynamic-CP rejection, and recompute input-layernorm flags."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -9,6 +11,7 @@ from megatron.core.packed_seq_params import PackedSeqParams
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer.enums import AttnMaskType
 from megatron.core.transformer.experimental_attention_variant import deepseek_v4_hybrid_attention
+from megatron.core.transformer.experimental_attention_variant.csa_utils import cp_utils
 from megatron.core.transformer.experimental_attention_variant.deepseek_v4_hybrid_attention import (
     DSv4HybridSelfAttention,
     DSv4HybridSelfAttentionSubmodules,
@@ -86,6 +89,7 @@ def _make_config(**overrides):
         dsa_indexer_head_dim=32,
         dsa_indexer_topk=8,
         dsa_indexer_loss_coeff=0.0,
+        dsa_kernel_backend='none',
     )
     kwargs.update(overrides)
     return MLATransformerConfig(**kwargs)
@@ -174,9 +178,11 @@ class TestDsv4Construction:
             attn.rotary_pos_emb.inv_freq.cpu(), recomputed_inv_freq, rtol=1e-5, atol=1e-5
         )
 
-    def test_self_attention_resolves_default_process_groups(self):
+    def test_self_attention_requires_explicit_process_groups(self):
         config = _make_config()
-        attn = _build_attention(config, layer_number=1, pg_collection=None)
+        with pytest.raises(ValueError, match='requires an explicit ProcessGroupCollection'):
+            _build_attention(config, layer_number=1, pg_collection=None)
+        attn = _build_attention(config, layer_number=1, pg_collection=self.pg)
         assert isinstance(attn, DSv4HybridSelfAttention)
         assert get_pg_size(attn.pg_collection.tp) == 1
 
@@ -193,7 +199,7 @@ class TestDsv4Construction:
                 submodules=submodules,
                 layer_number=1,
                 attn_mask_type=AttnMaskType.causal,
-                pg_collection=None,
+                pg_collection=self.pg,
             )
 
 
@@ -269,13 +275,14 @@ class TestDsv4Forward:
                 recompute_param.grad, eager_param.grad, rtol=1e-5, atol=1e-6, msg=name
             )
 
-    def test_get_query_key_value_tensors_rejects_dynamic_context_parallel(self):
-        config = _make_config()
-        attn = _build_attention(config, 1, self.pg).cuda()
-        packed = PackedSeqParams(local_cp_size=2)
-        hidden = _make_hidden(32, 2, config)
-        with pytest.raises(AssertionError, match='dynamic_context_parallel is not supported'):
-            attn.get_query_key_value_tensors(hidden, packed_seq_params=packed)
+    def test_packed_inputs_reject_dynamic_context_parallel(self):
+        # Validate CP metadata without constructing the SM90-only packed kernel on A100.
+        config = SimpleNamespace(dsa_kernel_backend='cudnn', deterministic_mode=False)
+        packed = PackedSeqParams(
+            qkv_format='thd', local_cp_size=2, cp_group=SimpleNamespace(size=lambda: 2)
+        )
+        with pytest.raises(ValueError, match='runtime group transitions are unsupported'):
+            cp_utils.validate_packed_inputs(packed, config, self.pg.cp)
 
     def test_set_for_recompute_input_layernorm_flags_q_down_and_kv_projections(self):
         config = _make_config()

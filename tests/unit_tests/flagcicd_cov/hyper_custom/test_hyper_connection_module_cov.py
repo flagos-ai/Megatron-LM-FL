@@ -232,7 +232,10 @@ def test_apply_h_res_transposes_h_res_when_compiled_on_gpu():
     reference = torch.einsum("sbji,sbjc->sbic", h_res, residual.view(s, b, n, C)).reshape(
         s, b, n * C
     )
-    torch.testing.assert_close(mixed, reference, rtol=1e-5, atol=1e-5)
+    # The compiled path uses cuBLAS bmm, which may use TF32 on A100 images
+    # with TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=1; keep the check tolerant enough
+    # for TF32 rounding while still catching transpose errors.
+    torch.testing.assert_close(mixed, reference, rtol=2e-2, atol=2e-3)
 
 
 def test_output_contract_averages_residual_streams_when_contracting():

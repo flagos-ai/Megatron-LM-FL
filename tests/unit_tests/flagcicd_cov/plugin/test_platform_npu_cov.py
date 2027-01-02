@@ -13,6 +13,22 @@ from megatron.plugin.platform import platform_npu
 from megatron.plugin.platform.platform_npu import PlatformNPU
 
 
+@pytest.fixture(autouse=True)
+def reset_npu_range_state():
+    """Clear process-local NVTX range state so tests do not depend on order."""
+    local = getattr(platform_npu, '_range_local', None)
+
+    def clear():
+        if local is not None:
+            for attr in ('stack', 'counter'):
+                if hasattr(local, attr):
+                    delattr(local, attr)
+
+    clear()
+    yield
+    clear()
+
+
 class _FakeMstx:
     def __init__(self):
         self.calls = []

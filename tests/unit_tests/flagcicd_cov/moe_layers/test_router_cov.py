@@ -58,7 +58,9 @@ def pinned_device(monkeypatch):
     """Pin the router's platform object to one device for both run environments."""
     device = _cuda_or_cpu_device()
     monkeypatch.setattr(
-        router_module, 'cur_platform', SimpleNamespace(current_device=lambda: device)
+        router_module,
+        'cur_platform',
+        SimpleNamespace(current_device=lambda: device, device=lambda index=None: device),
     )
     return device
 

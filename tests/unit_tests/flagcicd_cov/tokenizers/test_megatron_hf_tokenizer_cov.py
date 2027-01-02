@@ -39,6 +39,9 @@ def wordlevel_tokenizer_dir(tmp_path):
 
 @pytest.fixture
 def megatron_hf_env(monkeypatch, tmp_path, wordlevel_tokenizer_dir):
+    # Each rank owns a separate temporary cache. Pure download tests must not
+    # inherit rank-zero-only downloads or barriers from the live torchrun world.
+    monkeypatch.setattr(torch.distributed, 'is_initialized', lambda: False)
     cache = tmp_path / 'cache'
     cache.mkdir()
     monkeypatch.setattr(megatron_hf_module, 'MEGATRON_CACHE', str(cache))

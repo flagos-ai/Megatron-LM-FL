@@ -217,6 +217,7 @@ def test_msc_bin_reader_reads_the_resolved_byte_range(tmp_path, monkeypatch):
 
 
 def test_msc_backed_builders_and_readers_exchange_real_files(tmp_path, monkeypatch):
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
     _install_fake_msc(monkeypatch, tmp_path)
     prefix = _build_dataset(tmp_path, "msc_dataset", multimodal=True)
 
@@ -241,6 +242,7 @@ def test_msc_backed_builders_and_readers_exchange_real_files(tmp_path, monkeypat
 
 
 def test_s3_backed_indexed_dataset_caches_the_index_and_streams_the_bin(tmp_path, monkeypatch):
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
     prefix = _build_dataset(tmp_path, os.path.join("bucket", "s3_dataset"))
     client = _FakeS3Client(str(tmp_path))
     _install_fake_s3(monkeypatch, client)

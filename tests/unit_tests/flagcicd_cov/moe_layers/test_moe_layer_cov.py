@@ -12,6 +12,7 @@ from megatron.core.models.gpt.gpt_layer_specs import (
     get_gpt_layer_local_submodules,
     get_gpt_layer_with_transformer_engine_submodules,
 )
+from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer.moe.moe_layer import BaseMoELayer, MoELayer
 from megatron.core.transformer.moe.moe_utils import (
     get_default_pg_collection as moe_layer_default_pg,
@@ -60,6 +61,7 @@ def model_parallel(monkeypatch):
 
     def setup(**sizes):
         Utils.initialize_model_parallel(**sizes)
+        model_parallel_cuda_manual_seed(123)
 
     yield setup
     Utils.destroy_model_parallel()

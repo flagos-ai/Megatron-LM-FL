@@ -9,7 +9,6 @@ import torch.distributed as dist
 import torch.nn as nn
 
 import megatron.core.transformer.utils as transformer_utils
-from megatron.core import parallel_state
 from megatron.core.transformer.transformer_layer import MoETransformerLayer
 from megatron.core.transformer.utils import (
     erf_gelu,
@@ -18,17 +17,6 @@ from megatron.core.transformer.utils import (
     openai_gelu,
     transition_moe_cudagraphs,
 )
-
-
-@pytest.fixture
-def single_rank_parallel_state(tmp_path):
-    dist.init_process_group(
-        backend='gloo', init_method=f'file://{tmp_path}/rendezvous', world_size=1, rank=0
-    )
-    parallel_state.initialize_model_parallel(1, 1)
-    yield
-    parallel_state.destroy_model_parallel()
-    dist.destroy_process_group()
 
 
 def test_get_sliding_window_causal_mask_marks_positions_outside_band():
@@ -56,16 +44,16 @@ def test_erf_gelu_matches_error_function_formula():
     torch.testing.assert_close(erf_gelu(x), expected)
 
 
-def test_make_sharded_object_defaults_replica_to_parallel_ranks(single_rank_parallel_state):
+def test_make_sharded_object_defaults_replica_to_parallel_ranks(model_parallel_state):
     obj = object()
     sharded = make_sharded_object_for_checkpoint(obj, 'extra_state')
     assert sharded.data is obj
-    assert sharded.replica_id == (0, 0, 0)
+    assert sharded.replica_id == (0, 0, dist.get_rank())
     assert sharded.global_shape == (1,)
     assert sharded.global_offset == (0,)
 
 
-def test_make_sharded_object_turns_prepended_offsets_into_global_shape(single_rank_parallel_state):
+def test_make_sharded_object_turns_prepended_offsets_into_global_shape(model_parallel_state):
     sharded = make_sharded_object_for_checkpoint(
         object(), 'extra_state', sharded_offsets=[(0, 0, 3)]
     )
