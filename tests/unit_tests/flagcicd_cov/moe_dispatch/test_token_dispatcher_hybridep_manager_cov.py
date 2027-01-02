@@ -94,6 +94,52 @@ def _routing_inputs():
     return routing_map, probs
 
 
+@pytest.mark.parametrize("limit", [0, -1, 2.5, True])
+def test_hybridep_rejects_invalid_limit(limit):
+    with pytest.raises(ValueError, match="positive integer"):
+        _hybridep_config(moe_hybridep_max_tokens_per_rank=limit)
+
+
+def test_hybridep_rejects_incompatible_padding():
+    with pytest.raises(ValueError, match="without drop-and-pad"):
+        _hybridep_config(
+            moe_hybridep_pad_uneven_dispatch_inputs=True,
+            moe_pad_expert_input_to_capacity=True,
+            moe_expert_capacity_factor=1.0,
+        )
+    with pytest.raises(ValueError, match="flex dispatcher with hybridep"):
+        _hybridep_config(moe_token_dispatcher_type="alltoall", moe_hybridep_max_tokens_per_rank=128)
+
+
+def test_hybridep_pads_uneven_ranks_and_trims_before_shared_expert(hybridep_stubs, monkeypatch):
+    manager = _make_manager(
+        hybridep_stubs,
+        moe_hybridep_max_tokens_per_rank=128,
+        moe_hybridep_pad_uneven_dispatch_inputs=True,
+    )
+
+    def group_max(tensor, op, group):
+        assert op == torch.distributed.ReduceOp.MAX and group is manager.group
+        tensor.fill_(65)
+
+    monkeypatch.setattr(torch.distributed, "all_reduce", group_max)
+    routing, probs = _routing_inputs()
+    probs.requires_grad_()
+    x = torch.randn(4, 8, requires_grad=True)
+    manager.setup_metadata(routing, probs)
+    dispatched = manager.dispatch(x)
+    call = hybridep_stubs["dispatch"][0]
+    assert call["max_tokens_per_rank"] == 128
+    for key in ("x", "routing_map", "probs"):
+        assert call[key].shape[0] == 128
+        assert torch.count_nonzero(call[key][4:]) == 0
+    result = manager.combine(dispatched)
+    torch.testing.assert_close(result, x * 6)
+    (result.sum() + manager.dispatched_probs.sum()).backward()
+    torch.testing.assert_close(x.grad, torch.full_like(x, 6))
+    torch.testing.assert_close(probs.grad, torch.full_like(probs, 0.5))
+
+
 def test_hybridep_manager_init_registers_capacity_settings_and_zero_budget(hybridep_stubs):
     manager = _make_manager(hybridep_stubs)
     assert manager.capacity_factor is None
