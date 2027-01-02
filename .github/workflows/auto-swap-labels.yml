@@ -55,6 +55,12 @@ jobs:
       - name: Check out repository code
         if: steps.pr.outputs.number
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Do not check out the PR head: run trusted scripts from the base
+          # branch so that untrusted code from a fork cannot execute with
+          # repository secrets.
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up Python
         if: steps.pr.outputs.number
