@@ -199,6 +199,14 @@ Several dependencies are sourced directly from git (TransformerEngine, nemo-run,
 FlashMLA, Emerging-Optimizers, nvidia-resiliency-ext). The locked `uv.lock` file
 pins exact revisions; update it with `uv lock` when changing `pyproject.toml`.
 
+**Regenerate `uv.lock` only with the uv version CI pins** (`UV_VERSION=0.7.2`,
+declared in `docker/common/install.sh` and the `Dockerfile.*` `ARG UV_VERSION`).
+A newer uv writes a different lock format (e.g. `revision = 3` with a changed
+URL/hash layout); the CI images run an older uv whose `uv sync --locked` then
+errors out on the lock file. Inside the CI container the pinned uv is already on
+PATH, which is the safe default; if you must lock from a host or another image,
+install exactly the pinned version first (`uv --version` must match).
+
 ### Adding a New Dependency
 
 Follow this three-step workflow:
