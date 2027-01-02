@@ -224,6 +224,7 @@ GOLDEN_CONFIG: Dict[str, Any] = {
     "moe_shared_expert_gate": False,
     "moe_shared_expert_intermediate_size": 3712,
     "moe_shared_expert_overlap": False,
+    "moe_shared_expert_sequence_local": False,  # FlagScale Modify
     "moe_token_dispatcher_type": "alltoall",
     "moe_token_drop_policy": "probs",
     "moe_token_dropping": False,

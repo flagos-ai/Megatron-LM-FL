@@ -125,6 +125,12 @@ class SharedExpertMLP(MLP):
         "please set '--disable-bias-linear' instead."
 
         config.ffn_hidden_size = config.moe_shared_expert_intermediate_size
+        ######## FlagScale Begin ########
+        if config.moe_shared_expert_sequence_local:
+            from megatron.core.transformer.moe.sequence_local import sequence_local_submodules
+
+            submodules = sequence_local_submodules(submodules)
+        ######## FlagScale End ########
         # TODO(Hepteract): pass pg_collection to MLP after refactoring MLP
         super().__init__(config=config, submodules=submodules, tp_group=pg_collection.tp, name=name)
 
@@ -238,7 +244,13 @@ class SharedExpertMLP(MLP):
             if self.use_shared_expert_gate:
                 logits = torch.nn.functional.linear(input, self.gate_weight)
                 self.gate_score = torch.nn.functional.sigmoid(logits)
-            if self.config.sequence_parallel:
+            ######## FlagScale Begin ########
+            if self.config.moe_shared_expert_sequence_local:
+                # Give the overlap scheduler its own autograd node without
+                # changing the sequence number on the routed expert input.
+                self.cached_fc1_input = input.view_as(input)
+            ######## FlagScale End ########
+            elif self.config.sequence_parallel:  # FlagScale Modify
                 self.cached_fc1_input = gather_from_sequence_parallel_region(
                     input, tensor_parallel_output_grad=True, group=self.tp_group
                 )
@@ -338,7 +350,11 @@ class SharedExpertMLP(MLP):
         It is only useful when --moe-shared-expert-overlap is set and may be changed.
         """
         with cur_platform.stream(self.stream):  # FlagScale Modify
-            if self.config.sequence_parallel:
+            ######## FlagScale Begin ########
+            if self.config.moe_shared_expert_sequence_local:
+                self.cached_output = self.cached_fc2_output
+            ######## FlagScale End ########
+            elif self.config.sequence_parallel:  # FlagScale Modify
                 self.cached_output = reduce_scatter_to_sequence_parallel_region(
                     self.cached_fc2_output, group=self.tp_group
                 )
