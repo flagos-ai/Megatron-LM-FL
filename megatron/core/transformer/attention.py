@@ -33,6 +33,7 @@ from megatron.core.pipeline_parallel.fine_grained_activation_offload import (
 )
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel.mappings import all_gather_last_dim_from_tensor_parallel_region
+from megatron.core.transformer.gqa_kv import GQAKVLayout  # FlagScale Modify
 from megatron.core.transformer.identity_op import IdentityOp
 from megatron.core.transformer.module import MegatronModule
 from megatron.core.transformer.torch_norm import L2Norm, LayerNormBuilder
@@ -1439,6 +1440,12 @@ class SelfAttention(Attention):
             name=(name + ".linear_qkv") if name is not None else None,
         )
 
+        ######## FlagScale Begin ########
+        self._gqa_kv_layout = None
+        if self.config.num_query_groups < self.world_size:
+            self._gqa_kv_layout = GQAKVLayout.configure(self)
+        ######## FlagScale End ########
+
         # Resolve which norm class to use for Q and K.
         # Config selects the default norm class; spec overrides if set.
         if self.config.qk_l2_norm:
@@ -1590,6 +1597,14 @@ class SelfAttention(Attention):
         # If no output gate: Attention heads [sq, b, h] --> [sq, b, ng * (np/ng + 2) * hn)]
         # If have output gate: Attention heads [sq, b, h] --> [sq, b, ng * (2 * np/ng + 2) * hn)]
         mixed_qkv, _ = apply_module(self.linear_qkv)(hidden_states)
+        ######## FlagScale Begin ########
+        if self._gqa_kv_layout is not None:
+            if not split_qkv or output_gate != self.config.attention_output_gate:
+                raise ValueError("gqa_kv_only requires split QKV and the configured gate layout")
+            query, key, value, *gate = self._gqa_kv_layout.split(mixed_qkv)
+            query, key = self._normalize_qk(query, key)
+            return (query, key, value, gate[0]) if output_gate else (query, key, value)
+        ######## FlagScale End ########
         num_query_heads_per_group = (
             self.num_attention_heads_per_partition // self.num_query_groups_per_partition
         )
@@ -1679,6 +1694,25 @@ class SelfAttention(Attention):
             )
             query = query[:, :, idx * size : (idx + 1) * size, :]
 
+        query, key = self._normalize_qk(query, key)  # FlagScale Modify
+
+        if output_gate:
+            # Gate [sq, b, ng, np/ng * hn] -> [sq, b, np, hn]
+            gate = gate.reshape(*gate.shape[:2], -1, self.hidden_size_per_attention_head)
+            if self.config.num_query_groups < self.world_size:
+                idx = get_tensor_model_parallel_rank() % (
+                    self.world_size // self.config.num_query_groups
+                )
+                size = self.num_attention_heads_per_partition // (
+                    self.world_size // self.config.num_query_groups
+                )
+                gate = gate[:, :, idx * size : (idx + 1) * size, :]
+            return query, key, value, gate
+
+        return query, key, value
+
+    ######## FlagScale Begin ########
+    def _normalize_qk(self, query: Tensor, key: Tensor) -> tuple[Tensor, Tensor]:
         if self.q_layernorm is not None:
             ######## FlagScale Begin ########
             if not self.config.qk_layernorm_hidden_dim:
@@ -1704,20 +1738,18 @@ class SelfAttention(Attention):
         if self.config.test_mode:
             self.run_realtime_tests()
 
-        if output_gate:
-            # Gate [sq, b, ng, np/ng * hn] -> [sq, b, np, hn]
-            gate = gate.reshape(*gate.shape[:2], -1, self.hidden_size_per_attention_head)
-            if self.config.num_query_groups < self.world_size:
-                idx = get_tensor_model_parallel_rank() % (
-                    self.world_size // self.config.num_query_groups
-                )
-                size = self.num_attention_heads_per_partition // (
-                    self.world_size // self.config.num_query_groups
-                )
-                gate = gate[:, :, idx * size : (idx + 1) * size, :]
-            return query, key, value, gate
+        return query, key
 
-        return query, key, value
+    def sharded_state_dict(
+        self, prefix: str = "", sharded_offsets: tuple = (), metadata: dict | None = None
+    ) -> dict:
+        """Keep canonical QKV checkpoint rows for both tensor-parallel layouts."""
+        state = super().sharded_state_dict(prefix, sharded_offsets, metadata)
+        if self._gqa_kv_layout is not None:
+            self._gqa_kv_layout.adapt_sharded_state_dict(state, prefix)
+        return state
+
+    ######## FlagScale End ########
 
     def backward_dw(self) -> None:
         """Execute weight update operations"""
